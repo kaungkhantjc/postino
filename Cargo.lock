@@ -5519,6 +5519,8 @@ dependencies = [
  "telaio-update",
  "tempfile",
  "toml 0.8.23",
+ "tree-sitter",
+ "tree-sitter-javascript",
  "zip",
 ]
 

@@ -70,6 +70,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # and gpui, same versions.
 notify = "8.2"
 async-channel = "2.5"
+# Lightweight JS script symbol extraction. Already built by gpui-kit / telaio-syntax, same versions.
+tree-sitter = "0.26"
+tree-sitter-javascript = "0.23"
 
 [workspace.lints.clippy]
 all = "warn"

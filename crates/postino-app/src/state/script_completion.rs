@@ -32,6 +32,7 @@ use std::ops::Range;
 use postino_script::api::{self, ApiEntry, MemberKind, Returns};
 
 use super::completion::rank;
+use super::js_symbols::{self, BuiltinKind, JsBuiltin, LocalKind, LocalSymbol};
 use super::script_heuristics::vars_set_names;
 use super::variable_hint::{Hint, MASK};
 
@@ -787,6 +788,8 @@ fn chain_end(text: &str) -> usize {
 enum Value<'a> {
     /// A schema entry, and whether a function has been called.
     Entry(&'static ApiEntry, bool),
+    /// A standard JavaScript built-in object or member (such as `JSON` or `Math`).
+    Builtin(&'static JsBuiltin),
     /// A value of the last response's JSON.
     Json(&'a JsonShape),
 }
@@ -809,6 +812,7 @@ fn step<'a>(value: Value<'a>, seg: &Seg, context: &ScriptContext<'a>) -> Option<
                 Some(Value::Entry(entry, true))
             }
         }
+        (Value::Builtin(entry), Seg::Name(name)) => entry.member(name).map(Value::Builtin),
         (Value::Json(shape), Seg::Name(name)) | (Value::Json(shape), Seg::Key(name)) => {
             shape.field(name).map(Value::Json)
         }
@@ -827,7 +831,9 @@ fn resolve<'a>(
     };
     let mut value = match aliases.iter().rev().find(|(name, _)| name == first) {
         Some((_, resolved)) => (*resolved)?,
-        None => Value::Entry(api::global(first, context.kind == ScriptKind::Post)?, false),
+        None => api::global(first, context.kind == ScriptKind::Post)
+            .map(|entry| Value::Entry(entry, false))
+            .or_else(|| js_symbols::builtin(first).map(Value::Builtin))?,
     };
     for seg in rest {
         value = step(value, seg, context)?;
@@ -951,6 +957,49 @@ fn json_items(shape: &JsonShape, partial: &str, dot: &Dot, cursor: usize) -> Vec
         .collect()
 }
 
+fn builtin_item(entry: &JsBuiltin, replace: Range<usize>, after_cursor: &str) -> ScriptCompletion {
+    let insert = match entry.kind {
+        BuiltinKind::Function if after_cursor.starts_with('(') => entry.name.to_string(),
+        BuiltinKind::Function if entry.takes_no_arguments() => format!("{}()", entry.name),
+        BuiltinKind::Function => format!("{}(", entry.name),
+        BuiltinKind::Object => entry.name.to_string(),
+    };
+    ScriptCompletion {
+        label: entry.name.to_string(),
+        kind: match entry.kind {
+            BuiltinKind::Object => ItemKind::Object,
+            BuiltinKind::Function => ItemKind::Function,
+        },
+        detail: entry
+            .signature
+            .map(|signature| signature.strip_prefix(entry.name).unwrap_or(signature))
+            .or(Some("builtin"))
+            .map(str::to_string),
+        documentation: Some(entry.doc.to_string()),
+        insert,
+        replace,
+    }
+}
+
+fn local_item(sym: &LocalSymbol, replace: Range<usize>, after_cursor: &str) -> ScriptCompletion {
+    let insert = match sym.kind {
+        LocalKind::Function if !after_cursor.starts_with('(') => format!("{}(", sym.name),
+        _ => sym.name.clone(),
+    };
+    ScriptCompletion {
+        label: sym.name.clone(),
+        kind: match sym.kind {
+            LocalKind::Function => ItemKind::Function,
+            LocalKind::Class => ItemKind::Object,
+            LocalKind::Variable | LocalKind::Parameter => ItemKind::Property,
+        },
+        detail: Some(sym.kind.detail().to_string()),
+        documentation: None,
+        insert,
+        replace,
+    }
+}
+
 fn code_completions(
     text: &str,
     cursor: usize,
@@ -974,10 +1023,33 @@ fn code_completions(
             .iter()
             .filter(|entry| entry.availability.available_in(post))
             .collect();
-        return rank(&available, partial, |entry| entry.name)
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut items: Vec<ScriptCompletion> = rank(&available, partial, |entry| entry.name)
             .into_iter()
+            .filter(|entry| seen.insert(entry.name.to_string()))
             .map(|entry| api_item(entry, replace.clone(), after_cursor))
             .collect();
+
+        let locals = js_symbols::local_symbols(text, cursor);
+        for sym in rank(&locals, partial, |sym| &sym.name) {
+            if seen.insert(sym.name.clone()) {
+                items.push(local_item(sym, replace.clone(), after_cursor));
+            }
+        }
+
+        if !partial.is_empty() {
+            let lower = partial.to_ascii_lowercase();
+            let matching_builtins: Vec<&JsBuiltin> = js_symbols::JS_BUILTINS
+                .iter()
+                .filter(|entry| entry.name.to_ascii_lowercase().starts_with(&lower))
+                .collect();
+            for entry in matching_builtins {
+                if seen.insert(entry.name.to_string()) {
+                    items.push(builtin_item(entry, replace.clone(), after_cursor));
+                }
+            }
+        }
+        return items;
     };
     let Some((segs, _)) = parse_chain(text, dot.receiver_end()) else {
         return Vec::new();
@@ -994,6 +1066,10 @@ fn code_completions(
                 .map(|member| api_item(member, replace.clone(), after_cursor))
                 .collect()
         }
+        Some(Value::Builtin(entry)) => rank(entry.members, partial, |member| member.name)
+            .into_iter()
+            .map(|member| builtin_item(member, replace.clone(), after_cursor))
+            .collect(),
         None => Vec::new(),
     }
 }
@@ -1169,10 +1245,54 @@ mod tests {
 
     #[test]
     fn a_global_prefix_lists_the_globals_by_rank() {
-        assert_eq!(pre("re|"), ["req"]);
-        assert_eq!(post("re|"), ["req", "res"]);
+        assert_eq!(pre("re|"), ["req", "require", "RegExp"]);
+        assert_eq!(post("re|"), ["req", "res", "require", "RegExp"]);
         assert_eq!(pre("x = ex|"), ["expect"]);
-        assert_eq!(pre("e|"), ["env", "expect", "req", "test", "console"]);
+        assert_eq!(
+            pre("e|"),
+            [
+                "env",
+                "expect",
+                "req",
+                "test",
+                "console",
+                "encodeURIComponent",
+                "Error"
+            ]
+        );
+    }
+
+    #[test]
+    fn local_js_symbols_and_standard_builtins_complete_in_scope() {
+        let script = r#"
+if (true) {
+    const hiddenVar = 1;
+}
+const authToken = "abc";
+function signPayload(secretKey) {
+    const { userId } = payload;
+    auth|
+}
+"#;
+        assert_eq!(pre(script), ["authToken"]);
+
+        let inner = r#"
+function signPayload(secretKey) {
+    const { userId } = payload;
+    sec|
+}
+"#;
+        assert_eq!(pre(inner), ["secretKey"]);
+        assert!(
+            pre("if (true) { const hiddenVar = 1; }\nhid|").is_empty(),
+            "block-scoped bindings must not leak outside their block"
+        );
+
+        assert_eq!(pre("JSON.|"), ["parse", "stringify"]);
+        assert_eq!(pre("JSON.pa|"), ["parse"]);
+        assert_eq!(pre("const J = JSON;\nJ.st|"), ["stringify"]);
+        assert_eq!(pre("Array.is|"), ["isArray"]);
+        assert_eq!(pre("Math.fl|"), ["floor"]);
     }
 
     #[test]
@@ -1320,25 +1440,28 @@ mod tests {
 
     #[test]
     fn completion_resumes_after_a_comment_ends() {
-        assert_eq!(pre("// note\nre|"), ["req"]);
-        assert_eq!(pre("/* note */ re|"), ["req"]);
-        assert_eq!(pre("/**/ re|"), ["req"]);
+        assert_eq!(pre("// note\nre|"), ["req", "require", "RegExp"]);
+        assert_eq!(pre("/* note */ re|"), ["req", "require", "RegExp"]);
+        assert_eq!(pre("/**/ re|"), ["req", "require", "RegExp"]);
         assert_eq!(pre("a = 1; // note\nreq.ur|"), ["url"]);
     }
 
     #[test]
     fn a_comment_marker_inside_a_string_is_not_a_comment() {
-        assert_eq!(pre("x = \"http://a\"; re|"), ["req"]);
-        assert_eq!(pre("x = '/*'; re|"), ["req"]);
+        assert_eq!(pre("x = \"http://a\"; re|"), ["req", "require", "RegExp"]);
+        assert_eq!(pre("x = '/*'; re|"), ["req", "require", "RegExp"]);
     }
 
     #[test]
     fn template_literals_offer_code_only_inside_the_dollar_braces() {
         assert!(pre("`req.|`").is_empty());
         assert!(pre("x = `hello re|").is_empty());
-        assert_eq!(pre("x = `hello ${re|}`"), ["req"]);
+        assert_eq!(pre("x = `hello ${re|}`"), ["req", "require", "RegExp"]);
         assert_eq!(pre("x = `a ${ {b: 1}.x + req.ur| }`"), ["url"]);
-        assert_eq!(pre("x = `a ${req.url} b`; re|"), ["req"]);
+        assert_eq!(
+            pre("x = `a ${req.url} b`; re|"),
+            ["req", "require", "RegExp"]
+        );
         assert!(pre("x = `a ${req.url} b re|").is_empty());
         assert!(pre("x = `\\` re|").is_empty());
     }
@@ -1353,7 +1476,7 @@ mod tests {
 
     #[test]
     fn an_unterminated_string_ends_with_its_line() {
-        assert_eq!(pre("x = 'oops\nre|"), ["req"]);
+        assert_eq!(pre("x = 'oops\nre|"), ["req", "require", "RegExp"]);
     }
 
     fn variables() -> Vec<Hint> {

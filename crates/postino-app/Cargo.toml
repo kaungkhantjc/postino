@@ -24,6 +24,8 @@ dirs = { workspace = true }
 dunce = { workspace = true }
 notify = { workspace = true }
 async-channel = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-javascript = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }
