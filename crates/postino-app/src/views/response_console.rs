@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::SelectableText;
 use gpui_kit::base::input::Copy;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -30,7 +31,7 @@ use crate::state::response_render::{format_duration, format_size};
 use crate::theme::metrics::{INPUT_PADDING_X, RADIUS_MD, RADIUS_SM};
 use crate::theme::{Palette, PaletteExt, PostinoColors};
 use crate::views::components::{
-    GhostButton, SegmentedControl, SegmentedItem, edit_menu_area, no_input_menu,
+    GhostButton, IconButton, SegmentedControl, SegmentedItem, edit_menu_area, no_input_menu,
 };
 
 use super::root::AppView;
@@ -59,6 +60,8 @@ const DETAIL_PADDING_LEFT: f32 = PADDING_X + ICON_COLUMN_WIDTH + COLUMN_GAP;
 const TREE_ROW_HEIGHT: f32 = 22.0;
 /// Indentation of one tree level.
 const TREE_INDENT: f32 = 16.0;
+/// Size of the per-row copy icon button on unexpandable console rows.
+const COPY_BUTTON_SIZE: f32 = 20.0;
 /// Text size of the timeline and the tree.
 const MONO_TEXT_SIZE: f32 = 12.0;
 
@@ -631,6 +634,17 @@ fn source_name(source: EntrySource) -> &'static str {
     }
 }
 
+/// A top-left copy icon button for an unexpandable console row.
+fn row_copy_button(id: (&'static str, usize), text: SharedString) -> impl IntoElement {
+    IconButton::new(id, Lucide::Copy)
+        .box_size(COPY_BUTTON_SIZE)
+        .tooltip(t!("common.copy").into_owned())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        })
+}
+
 /// A log line or an error row.
 fn render_plain_entry(index: usize, entry: &ConsoleEntry, palette: &Palette) -> AnyElement {
     let (time, source, text, line, color, error) = match entry {
@@ -669,30 +683,37 @@ fn render_plain_entry(index: usize, entry: &ConsoleEntry, palette: &Palette) -> 
     let location = line
         .filter(|_| source != EntrySource::Network)
         .map(|line| format!("{}.js:{line}", source_name(source)));
+    let shared_text: SharedString = text.clone().into();
 
     h_flex()
         .id(("console-entry", index))
         .min_h(px(ENTRY_HEIGHT))
-        .items_center()
+        .items_start()
         .gap(px(COLUMN_GAP))
         .px(px(PADDING_X))
-        .py(px(4.0))
+        .py(px(5.0))
         .border_b_1()
         .border_color(palette.border.opacity(0.5))
         .when(is_failure, |row| row.bg(palette.danger_subtle))
+        .child(row_copy_button(
+            ("console-entry-copy", index),
+            shared_text.clone(),
+        ))
         .child(
             div()
                 .w(px(ICON_COLUMN_WIDTH))
+                .pt(px(3.0))
                 .flex_none()
                 .text_color(palette.danger)
                 .when(error, |cell| {
                     cell.child(Icon::new(Lucide::CircleX).with_size(px(12.0)))
                 }),
         )
-        .child(time_cell(time, palette))
+        .child(div().pt(px(1.0)).child(time_cell(time, palette)))
         .child(
             div()
                 .w(px(SOURCE_COLUMN_WIDTH))
+                .pt(px(1.0))
                 .flex_none()
                 .text_color(palette.fg_muted)
                 .child(source_name(source)),
@@ -701,12 +722,17 @@ fn render_plain_entry(index: usize, entry: &ConsoleEntry, palette: &Palette) -> 
             div()
                 .flex_1()
                 .min_w_0()
+                .pt(px(1.0))
                 .text_color(color)
-                .child(text.clone()),
+                .child(
+                    SelectableText::new(("console-entry-text", index), shared_text)
+                        .document_order(index as u64),
+                ),
         )
         .children(location.map(|location| {
             div()
                 .flex_none()
+                .pt(px(1.0))
                 .text_color(palette.fg_subtle)
                 .child(location)
         }))
@@ -727,29 +753,36 @@ fn render_oauth_entry(
         OAuthTone::Success => (Lucide::CircleCheck, palette.success),
         OAuthTone::Failure => (Lucide::CircleX, palette.danger),
     };
+    let shared_text: SharedString = text.to_string().into();
     h_flex()
         .id(("console-oauth", index))
         .min_h(px(ENTRY_HEIGHT))
-        .items_center()
+        .items_start()
         .gap(px(COLUMN_GAP))
         .px(px(PADDING_X))
-        .py(px(4.0))
+        .py(px(5.0))
         .border_b_1()
         .border_color(palette.border.opacity(0.5))
         .when(tone == OAuthTone::Failure, |row| {
             row.bg(palette.danger_subtle)
         })
+        .child(row_copy_button(
+            ("console-oauth-copy", index),
+            shared_text.clone(),
+        ))
         .child(
             div()
                 .w(px(ICON_COLUMN_WIDTH))
+                .pt(px(3.0))
                 .flex_none()
                 .text_color(color)
                 .child(Icon::new(icon).with_size(px(12.0))),
         )
-        .child(time_cell(time, palette))
+        .child(div().pt(px(1.0)).child(time_cell(time, palette)))
         .child(
             div()
                 .w(px(SOURCE_COLUMN_WIDTH))
+                .pt(px(1.0))
                 .flex_none()
                 .text_color(palette.accent_text)
                 .child(source_name(EntrySource::OAuth)),
@@ -758,9 +791,12 @@ fn render_oauth_entry(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .pt(px(1.0))
                 .text_color(color)
-                .child(text.to_string()),
+                .child(
+                    SelectableText::new(("console-oauth-text", index), shared_text)
+                        .document_order(index as u64),
+                ),
         )
         .into_any_element()
 }
