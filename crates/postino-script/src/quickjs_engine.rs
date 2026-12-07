@@ -1,18 +1,22 @@
 //! [`QuickJsEngine`], the real [`crate::ScriptEngine`] implementation, on top of QuickJS via
 //! `rquickjs`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use postino_core::{ConsoleLevel, ConsoleLine, KeyValue, ScriptStage, TestResult};
 use rquickjs::context::EvalOptions;
 use rquickjs::{
-    Coerced, Context, Ctx, Error as JsError, Exception, FromJs, Function, Object, Runtime, Value,
+    Coerced, Context, Ctx, Error as JsError, Exception, FromJs, Function, Object, Runtime,
+    TypedArray, Value,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::engine::ScriptEngine;
 use crate::error::ScriptError;
-use crate::types::{EnvChange, PostContext, PostOutcome, PreContext, PreOutcome, ScriptRequest};
+use crate::types::{
+    EnvChange, PostContext, PostOutcome, PreContext, PreOutcome, ScriptRequest, ScriptResponse,
+};
 
 /// The embedded prelude that builds `req`, `res`, `vars`, `env`, `test`, `expect` and `console`
 /// on top of a plain data global (`__input`) and the native `util` bindings. See
@@ -53,7 +57,7 @@ impl ScriptEngine for QuickJsEngine {
             env: to_wire_kv(&ctx.env),
             response: None,
         };
-        let run = run_script("pre-script", script, &input)?;
+        let run = run_script("pre-script", script, &input, None)?;
         if let Some(error) = run.script_error {
             // A pre script that throws aborts the whole run: the request is never sent.
             return Err(error);
@@ -75,6 +79,7 @@ impl ScriptEngine for QuickJsEngine {
     fn run_post(&self, script: &str, ctx: PostContext) -> Result<PostOutcome, ScriptError> {
         if script.trim().is_empty() {
             return Ok(PostOutcome {
+                response: ctx.response,
                 vars: ctx.vars,
                 env_changes: Vec::new(),
                 console: Vec::new(),
@@ -89,9 +94,35 @@ impl ScriptEngine for QuickJsEngine {
             env: to_wire_kv(&ctx.env),
             response: Some(WireResponse::from(&ctx.response)),
         };
-        let run = run_script("post-script", script, &input)?;
+        let run = run_script(
+            "post-script",
+            script,
+            &input,
+            Some(Arc::new(ctx.response.body.clone())),
+        )?;
         let output = run.output;
+        let (headers, body, size) = match output.response {
+            Some(wire) => {
+                let (body, size) = match run.response_body {
+                    Some(mutated) => {
+                        let len = mutated.len();
+                        (mutated, len)
+                    }
+                    None => (ctx.response.body, ctx.response.size),
+                };
+                (from_wire_kv(wire.headers), body, size)
+            }
+            None => (ctx.response.headers, ctx.response.body, ctx.response.size),
+        };
+        let response = ScriptResponse {
+            status: ctx.response.status,
+            headers,
+            body,
+            time_ms: ctx.response.time_ms,
+            size,
+        };
         Ok(PostOutcome {
+            response,
             vars: from_wire_kv(output.vars),
             env_changes: from_wire_env_changes(output.env_changes),
             console: from_wire_console(output.console, ScriptStage::Post),
@@ -107,6 +138,7 @@ impl ScriptEngine for QuickJsEngine {
 /// engine-level failure (timeout, memory limit, or the engine failing to start).
 struct ScriptRun {
     output: WireOutput,
+    response_body: Option<Vec<u8>>,
     script_error: Option<ScriptError>,
 }
 
@@ -114,7 +146,12 @@ struct ScriptRun {
 /// `prelude.js`, the given `input`), runs `script`, and reads back the collected state.
 ///
 /// `filename` is only used to label the script in QuickJS's own error stacks.
-fn run_script(filename: &str, script: &str, input: &WireInput) -> Result<ScriptRun, ScriptError> {
+fn run_script(
+    filename: &str,
+    script: &str,
+    input: &WireInput,
+    response_bytes: Option<Arc<Vec<u8>>>,
+) -> Result<ScriptRun, ScriptError> {
     let runtime = Runtime::new().map_err(|error| ScriptError::Engine(error.to_string()))?;
     runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
     let deadline = Instant::now() + TIME_LIMIT;
@@ -125,6 +162,7 @@ fn run_script(filename: &str, script: &str, input: &WireInput) -> Result<ScriptR
 
     let result = context.with(|ctx| -> Result<ScriptRun, ScriptError> {
         install_util(&ctx).map_err(|error| engine_error(&ctx, error))?;
+        install_utf8_helpers(&ctx).map_err(|error| engine_error(&ctx, error))?;
 
         let input_json = serde_json::to_string(input).map_err(|error| {
             ScriptError::Engine(format!("could not encode script input: {error}"))
@@ -135,6 +173,10 @@ fn run_script(filename: &str, script: &str, input: &WireInput) -> Result<ScriptR
         ctx.globals()
             .set("__input", input_value)
             .map_err(|error| engine_error(&ctx, error))?;
+
+        if let Some(bytes) = response_bytes {
+            install_response_readers(&ctx, bytes).map_err(|error| engine_error(&ctx, error))?;
+        }
 
         eval_prelude(&ctx)?;
 
@@ -147,8 +189,28 @@ fn run_script(filename: &str, script: &str, input: &WireInput) -> Result<ScriptR
             ScriptError::Engine(format!("could not decode script output: {error}"))
         })?;
 
+        let response_body = match output.response.as_ref().map(|r| r.body_kind.as_str()) {
+            Some("text") => {
+                let text: String = ctx
+                    .globals()
+                    .get("__resBodyText")
+                    .map_err(|error| engine_error(&ctx, error))?;
+                Some(text.into_bytes())
+            }
+            Some("bytes") => {
+                let typed: TypedArray<'_, u8> = ctx
+                    .globals()
+                    .get("__resBytes")
+                    .map_err(|error| engine_error(&ctx, error))?;
+                let bytes = read_uint8_array(&typed).map_err(|error| engine_error(&ctx, error))?;
+                Some(bytes)
+            }
+            _ => None,
+        };
+
         Ok(ScriptRun {
             output,
+            response_body,
             script_error,
         })
     });
@@ -374,6 +436,65 @@ fn install_util(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     ctx.globals().set("util", util)
 }
 
+/// Installs lazy readers for the original response body so scripts that only inspect status or
+/// headers never copy a large body into QuickJS, and scripts that read `res.body` decode UTF-8
+/// natively in Rust.
+fn install_response_readers<'js>(ctx: &Ctx<'js>, bytes: Arc<Vec<u8>>) -> rquickjs::Result<()> {
+    let text_bytes = Arc::clone(&bytes);
+    ctx.globals().set(
+        "__resOriginalText",
+        Function::new(ctx.clone(), move || {
+            String::from_utf8_lossy(&text_bytes).into_owned()
+        })?,
+    )?;
+    ctx.globals().set(
+        "__resOriginalBytes",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>| -> rquickjs::Result<TypedArray<'js, u8>> {
+                TypedArray::<u8>::new_copy(ctx, bytes.as_slice())
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+/// Installs the internal UTF-8 encode/decode helpers used by `prelude.js` to convert between
+/// JavaScript strings and raw `Uint8Array` response bodies without relying on `TextEncoder` or
+/// `TextDecoder` (which QuickJS does not ship).
+fn install_utf8_helpers(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+    ctx.globals()
+        .set("__utf8Encode", Function::new(ctx.clone(), utf8_encode)?)?;
+    ctx.globals()
+        .set("__utf8Decode", Function::new(ctx.clone(), utf8_decode)?)?;
+    ctx.globals().set(
+        "__utf8ByteLen",
+        Function::new(ctx.clone(), |text: String| text.len() as f64)?,
+    )?;
+    Ok(())
+}
+
+/// Encodes a JavaScript string into a UTF-8 `Uint8Array`.
+fn utf8_encode<'js>(ctx: Ctx<'js>, text: String) -> rquickjs::Result<TypedArray<'js, u8>> {
+    TypedArray::<u8>::new(ctx, text.into_bytes())
+}
+
+/// Decodes a `Uint8Array` into a JavaScript string as UTF-8 (lossily for invalid sequences).
+fn utf8_decode(bytes: TypedArray<'_, u8>) -> rquickjs::Result<String> {
+    let raw = read_uint8_array(&bytes)?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Copies the elements of a QuickJS `Uint8Array` into a Rust `Vec<u8>` without `unsafe`.
+fn read_uint8_array(array: &TypedArray<'_, u8>) -> rquickjs::Result<Vec<u8>> {
+    let len = array.len();
+    let mut out = Vec::with_capacity(len);
+    for index in 0..u32::try_from(len).unwrap_or(u32::MAX) {
+        out.push(array.get::<u32, u8>(index)?);
+    }
+    Ok(out)
+}
+
 /// Calls the shared template function dispatcher, turning a [`postino_core::FunctionError`]
 /// into a thrown JavaScript exception with the exact same message.
 fn call_util(ctx: &Ctx<'_>, name: &str, args: &[postino_core::Arg]) -> rquickjs::Result<String> {
@@ -436,13 +557,13 @@ impl From<WireRequest> for ScriptRequest {
     }
 }
 
-/// The wire form of [`crate::types::ScriptResponse`], only ever sent to JavaScript, never read
-/// back (`res` is read-only in a post script).
+/// The wire form of [`crate::types::ScriptResponse`] sent to JavaScript. The raw body bytes are
+/// passed separately via `globalThis.__resBytes` (`Uint8Array`) so binary payloads are never
+/// lossily decoded or JSON-escaped.
 #[derive(Debug, Serialize)]
 struct WireResponse {
     status: u16,
     headers: Vec<WireKeyValue>,
-    body: String,
     time_ms: f64,
     size: usize,
 }
@@ -452,13 +573,20 @@ impl From<&crate::types::ScriptResponse> for WireResponse {
         WireResponse {
             status: response.status,
             headers: to_wire_kv(&response.headers),
-            body: response.body.clone(),
             // `time_ms` is a `u128` in the public API for headroom; every real request timing
             // fits comfortably in an `f64`, the only numeric type JavaScript has.
             time_ms: response.time_ms as f64,
             size: response.size,
         }
     }
+}
+
+/// The response metadata collected back from `prelude.js` after a post script runs. The raw body
+/// is read back separately according to `body_kind` (`"none"`, `"text"`, or `"bytes"`).
+#[derive(Debug, Deserialize)]
+struct WireResponseOutput {
+    headers: Vec<WireKeyValue>,
+    body_kind: String,
 }
 
 /// The JSON object set as `globalThis.__input` before `prelude.js` runs.
@@ -505,6 +633,8 @@ struct WireConsoleLine {
 struct WireOutput {
     /// `None` after a post script (read-only `req`); `Some` after a pre script.
     request: Option<WireRequest>,
+    /// `Some` after a post script; `None` after a pre script.
+    response: Option<WireResponseOutput>,
     vars: Vec<WireKeyValue>,
     env_changes: Vec<WireEnvChange>,
     tests: Vec<WireTestResult>,
@@ -597,7 +727,6 @@ pub(crate) fn with_sandbox<R>(post: bool, f: impl FnOnce(&Ctx<'_>) -> R) -> R {
         response: post.then(|| WireResponse {
             status: 200,
             headers: Vec::new(),
-            body: "{}".to_string(),
             time_ms: 1.0,
             size: 2,
         }),
@@ -606,10 +735,14 @@ pub(crate) fn with_sandbox<R>(post: bool, f: impl FnOnce(&Ctx<'_>) -> R) -> R {
     let context = Context::full(&runtime).unwrap();
     context.with(|ctx| {
         install_util(&ctx).unwrap();
+        install_utf8_helpers(&ctx).unwrap();
         let value = ctx
             .json_parse(serde_json::to_string(&input).unwrap())
             .unwrap();
         ctx.globals().set("__input", value).unwrap();
+        if post {
+            install_response_readers(&ctx, Arc::new(b"{}".to_vec())).unwrap();
+        }
         eval_prelude(&ctx).unwrap();
         f(&ctx)
     })
@@ -945,7 +1078,7 @@ mod tests {
         ScriptResponse {
             status: 200,
             headers: Vec::new(),
-            body: body.to_string(),
+            body: body.as_bytes().to_vec(),
             time_ms: 12,
             size: body.len(),
         }
@@ -961,17 +1094,14 @@ mod tests {
     }
 
     #[test]
-    fn req_and_res_headers_are_read_only_in_post() {
+    fn req_is_read_only_in_post() {
         let script = r#"
             let methodThrew = false;
             try { req.method = "PUT"; } catch (e) { methodThrew = true; }
             let headersThrew = false;
             try { req.headers.set("X-New", "1"); } catch (e) { headersThrew = true; }
-            let resHeadersThrew = false;
-            try { res.headers.set("X-New", "1"); } catch (e) { resHeadersThrew = true; }
             test("req.method is read-only", () => expect(methodThrew).toBeTruthy());
             test("req.headers is read-only", () => expect(headersThrew).toBeTruthy());
-            test("res.headers is read-only", () => expect(resHeadersThrew).toBeTruthy());
         "#;
         let outcome = engine()
             .run_post(script, post_ctx("{}"))
@@ -979,7 +1109,84 @@ mod tests {
         assert!(outcome.script_error.is_none());
         assert!(find(&outcome.tests, "req.method is read-only").passed);
         assert!(find(&outcome.tests, "req.headers is read-only").passed);
-        assert!(find(&outcome.tests, "res.headers is read-only").passed);
+    }
+
+    #[test]
+    fn post_script_can_mutate_response_body_and_headers() {
+        let mut ctx = post_ctx(r#"{"raw":true}"#);
+        ctx.response
+            .headers
+            .push(KeyValue::new("Content-Type", "application/vnd.encrypted"));
+        ctx.response.headers.push(KeyValue::new("X-Remove", "gone"));
+        let script = r#"
+            res.setBody('{"decrypted":true}');
+            res.setHeader("content-type", "application/json");
+            res.headers.set("X-Added", "1");
+            res.headers.remove("x-remove");
+            test("json reflects new body", () => expect(res.json().decrypted).toBe(true));
+            test("size reflects new body", () => expect(res.size).toBe(18));
+        "#;
+        let outcome = engine()
+            .run_post(script, ctx)
+            .expect("run_post never fails for a plain script error");
+        assert!(outcome.script_error.is_none());
+        assert!(outcome.tests.iter().all(|test| test.passed));
+        assert_eq!(outcome.response.body, br#"{"decrypted":true}"#);
+        assert_eq!(outcome.response.size, 18);
+        assert_eq!(
+            outcome.response.headers,
+            vec![
+                KeyValue::new("Content-Type", "application/json"),
+                KeyValue::new("X-Added", "1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn post_script_preserves_and_mutates_binary_response_bytes() {
+        let raw = vec![0x00, 0xff, 0xfe, 0x80, 0x42];
+        let mut ctx = post_ctx("");
+        ctx.response.body = raw.clone();
+        ctx.response.size = raw.len();
+        let script = r#"
+            test("is Uint8Array", () => expect(res.bodyBytes instanceof Uint8Array).toBeTruthy());
+            test("buffer is ArrayBuffer", () => expect(res.bodyBytes.buffer instanceof ArrayBuffer).toBeTruthy());
+            test("exact bytes", () => {
+                expect(res.bodyBytes.length).toBe(5);
+                expect(res.bodyBytes[0]).toBe(0x00);
+                expect(res.bodyBytes[1]).toBe(0xff);
+                expect(res.bodyBytes[4]).toBe(0x42);
+            });
+            const out = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+            res.setBody(out);
+            test("updated size", () => expect(res.size).toBe(4));
+        "#;
+        let outcome = engine()
+            .run_post(script, ctx)
+            .expect("run_post never fails for a plain script error");
+        assert!(outcome.script_error.is_none());
+        assert!(outcome.tests.iter().all(|test| test.passed));
+        assert_eq!(outcome.response.body, vec![0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(outcome.response.size, 4);
+    }
+
+    #[test]
+    fn post_script_set_body_accepts_array_buffer() {
+        let script = r#"
+            const buf = new ArrayBuffer(3);
+            const view = new Uint8Array(buf);
+            view[0] = 0x01;
+            view[1] = 0x02;
+            view[2] = 0x03;
+            res.setBody(buf);
+            view[0] = 0x99;
+        "#;
+        let outcome = engine()
+            .run_post(script, post_ctx("original"))
+            .expect("run_post never fails for a plain script error");
+        assert!(outcome.script_error.is_none());
+        assert_eq!(outcome.response.body, vec![0x01, 0x02, 0x03]);
+        assert_eq!(outcome.response.size, 3);
     }
 
     // --- res.json() ------------------------------------------------------------------------------

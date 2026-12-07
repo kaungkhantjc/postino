@@ -12,7 +12,9 @@
 //! as an empty string, and assigning to it is a no-op, since a script has no way to say what
 //! type of body it would want to create.
 
-use postino_core::{Body, KeyValue, Method, Request, ResolvedBody, ResolvedRequest, Response};
+use postino_core::{
+    Body, KeyValue, Method, Request, ResolvedBody, ResolvedField, ResolvedRequest, Response,
+};
 use postino_script::{ScriptRequest, ScriptResponse};
 
 /// Builds the `req` a pre script sees from the current working [`Request`].
@@ -71,9 +73,8 @@ pub(crate) fn apply_script_request(original: &Request, script_request: ScriptReq
     }
 }
 
-/// Builds the `res` a post script sees from the [`Response`] just received. The body is decoded
-/// as UTF-8, lossily if it is not valid UTF-8, so it can be handed to the script as a plain
-/// JavaScript string.
+/// Builds the `res` a post script sees from the [`Response`] just received, preserving the raw
+/// body bytes without premature UTF-8 conversion.
 pub(crate) fn to_script_response(response: &Response) -> ScriptResponse {
     ScriptResponse {
         status: response.status,
@@ -82,10 +83,24 @@ pub(crate) fn to_script_response(response: &Response) -> ScriptResponse {
             .iter()
             .map(|field| KeyValue::new(field.name.clone(), field.value.clone()))
             .collect(),
-        body: String::from_utf8_lossy(&response.body).into_owned(),
+        body: response.body.clone(),
         time_ms: response.time.as_millis(),
         size: response.size,
     }
+}
+
+/// Applies the post script's response mutations (body and headers) back onto `response`.
+pub(crate) fn apply_script_response(response: &mut Response, script_response: ScriptResponse) {
+    response.headers = script_response
+        .headers
+        .into_iter()
+        .map(|entry| ResolvedField {
+            name: entry.key,
+            value: entry.value,
+        })
+        .collect();
+    response.body = script_response.body;
+    response.size = script_response.size;
 }
 
 /// The enabled entries of `fields`, in order, as the plain entries a script sees.

@@ -72,7 +72,8 @@ workspace crate would need a `workspace -> load -> runner` dependency edge.
 2. Run the pre script, if any, and apply its mutations to the request.
 3. Interpolate into a `ResolvedRequest`: only enabled entries, final URL with the query appended.
 4. Send it with `postino-http`. A 4xx or 5xx status is a normal response, not an error.
-5. Run the post script, if any, and apply its environment changes to the `SessionEnv`.
+5. Run the post script, if any, and apply its response mutations (body and headers) and environment
+   changes to the `Response` and `SessionEnv`.
 6. Return everything the UI needs to render (response, tests, console lines, warnings), plus the
    stage that failed, if any.
 

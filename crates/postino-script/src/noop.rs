@@ -27,6 +27,7 @@ impl ScriptEngine for NoopEngine {
 
     fn run_post(&self, _script: &str, ctx: PostContext) -> Result<PostOutcome, ScriptError> {
         Ok(PostOutcome {
+            response: ctx.response,
             vars: ctx.vars,
             env_changes: Vec::new(),
             console: Vec::new(),
@@ -74,7 +75,7 @@ mod tests {
             response: crate::types::ScriptResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: String::new(),
+                body: Vec::new(),
                 time_ms: 0,
                 size: 0,
             },

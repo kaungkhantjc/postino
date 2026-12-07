@@ -20,7 +20,8 @@ use postino_script::{PostContext, PreContext, ScriptEngine};
 use crate::resolve::{MultipartFiles, resolve};
 use crate::result::{FailedStage, RunResult};
 use crate::script_bridge::{
-    apply_script_request, resolved_to_script_request, to_script_request, to_script_response,
+    apply_script_request, apply_script_response, resolved_to_script_request, to_script_request,
+    to_script_response,
 };
 use crate::session_env::SessionEnv;
 
@@ -442,7 +443,7 @@ impl Runner {
             Some(error) => Err(HttpError::InvalidRequest(error)),
             None => send(&resolved),
         };
-        let response = match sent {
+        let mut response = match sent {
             Ok(response) => response,
             Err(error) => {
                 return RunResult {
@@ -495,6 +496,7 @@ impl Runner {
                     };
                 }
                 Ok(outcome) => {
+                    apply_script_response(&mut response, outcome.response);
                     session_env.apply(&outcome.env_changes);
                     console.extend(outcome.console);
                     tests.extend(outcome.tests);

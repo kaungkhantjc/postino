@@ -8,7 +8,7 @@ description: Reference of every global available to Postino pre-request and post
     <thead><tr><th>Global</th><th>Pre-request</th><th>Post-response</th><th>Purpose</th></tr></thead>
     <tbody>
         <tr><td><a href="#req"><code>req</code></a></td><td>Read and write</td><td>Read only</td><td>The request</td></tr>
-        <tr><td><a href="#res"><code>res</code></a></td><td>Not defined</td><td>Read only</td><td>The response</td></tr>
+        <tr><td><a href="#res"><code>res</code></a></td><td>Not defined</td><td>Read and write</td><td>The response</td></tr>
         <tr><td><a href="#vars"><code>vars</code></a></td><td>Read and write</td><td>Read and write</td><td>Variables of this run</td></tr>
         <tr><td><a href="#env"><code>env</code></a></td><td>Read and write</td><td>Read and write</td><td>Session and environment variables</td></tr>
         <tr><td><a href="#test-name-fn"><code>test</code></a></td><td>Yes</td><td>Yes</td><td>Record a test</td></tr>
@@ -41,16 +41,21 @@ description: Reference of every global available to Postino pre-request and post
 </ul>
 
 <h2 id="res"><code>res</code></h2>
-<p>The response. Defined only in post-response scripts.</p>
+<p>The response. Defined only in post-response scripts. Changes to the body or headers are applied to the response before it is shown in the response viewer.</p>
 <div class="table"><table>
     <thead><tr><th>Member</th><th>Type</th><th>Description</th></tr></thead>
     <tbody>
         <tr><td><code>res.status</code></td><td>number</td><td>The status code, such as <code>200</code>.</td></tr>
-        <tr><td><code>res.headers.get(name)</code></td><td>string or <code>undefined</code></td><td>The value of the first header with that name, ignoring case. <code>set</code> and <code>remove</code> throw.</td></tr>
-        <tr><td><code>res.body</code></td><td>string</td><td>The body as text, decoded as UTF-8. Invalid bytes are replaced.</td></tr>
-        <tr><td><code>res.json()</code></td><td>any</td><td><code>JSON.parse(res.body)</code>. Throws if the body is not valid JSON.</td></tr>
+        <tr><td><code>res.headers.get(name)</code></td><td>string or <code>undefined</code></td><td>The value of the first header with that name, ignoring case.</td></tr>
+        <tr><td><code>res.headers.set(name, value)</code></td><td></td><td>Replaces the value of the response header with that name (ignoring case, keeping its original spelling), or adds it.</td></tr>
+        <tr><td><code>res.headers.remove(name)</code></td><td></td><td>Removes every response header with that name, ignoring case.</td></tr>
+        <tr><td><code>res.setHeader(name, value)</code></td><td></td><td>Shorthand for <code>res.headers.set(name, value)</code>.</td></tr>
+        <tr><td><code>res.body</code></td><td>string</td><td>The body as text, decoded as UTF-8. Invalid bytes are replaced. Writable: assigning to it calls <code>res.setBody()</code>.</td></tr>
+        <tr><td><code>res.bodyBytes</code></td><td>Uint8Array</td><td>The raw response body bytes as a <code>Uint8Array</code>, preserved without UTF-8 conversion for binary payloads.</td></tr>
+        <tr><td><code>res.setBody(value)</code></td><td></td><td>Replaces the response body with a string, <code>Uint8Array</code>, <code>ArrayBuffer</code> or typed array view. Updates <code>res.body</code>, <code>res.bodyBytes</code>, <code>res.size</code> and later <code>res.json()</code> calls.</td></tr>
+        <tr><td><code>res.json()</code></td><td>any</td><td><code>JSON.parse(res.body)</code>. Throws if the current body is not valid JSON.</td></tr>
         <tr><td><code>res.timeMs</code></td><td>number</td><td>Total time in milliseconds, from opening the connection to reading the last byte.</td></tr>
-        <tr><td><code>res.size</code></td><td>number</td><td>Body size in bytes.</td></tr>
+        <tr><td><code>res.size</code></td><td>number</td><td>Body size in bytes, updated when <code>res.setBody()</code> is called.</td></tr>
     </tbody>
 </table></div>
 <div class="callout tip">

@@ -377,3 +377,57 @@ fn run_sending_resolves_the_request_and_hands_it_to_the_given_sender() {
     assert!(result.failed_stage.is_none());
     assert_eq!(result.response.map(|response| response.status), Some(204));
 }
+
+#[test]
+fn post_script_mutates_binary_response_body_and_headers() {
+    // Plaintext JSON XOR-masked with 0xAA so the wire payload contains non-UTF-8 bytes.
+    let plaintext = br#"{"ok":true}"#;
+    let encrypted: Vec<u8> = plaintext.iter().map(|b| b ^ 0xAA).collect();
+    let request = Request {
+        method: Method::Get,
+        url: "http://example.test/secret".to_string(),
+        post_script: r#"
+            const raw = res.bodyBytes;
+            const decoded = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) {
+                decoded[i] = raw[i] ^ 0xAA;
+            }
+            res.setBody(decoded);
+            res.setHeader("Content-Type", "application/json");
+            test("decrypted json", () => expect(res.json().ok).toBe(true));
+        "#
+        .to_string(),
+        ..Request::default()
+    };
+    let result = runner().run_sending(
+        &request,
+        &Environment::default(),
+        &mut SessionEnv::new(),
+        |_| {
+            Ok(postino_core::Response {
+                status: 200,
+                headers: vec![postino_core::ResolvedField {
+                    name: "Content-Type".to_string(),
+                    value: "application/vnd.encrypted".to_string(),
+                }],
+                size: encrypted.len(),
+                body: encrypted.clone(),
+                time: Duration::from_millis(5),
+                tls_warning: None,
+                legacy_tls: false,
+            })
+        },
+    );
+    assert!(result.failed_stage.is_none(), "{:?}", result.failed_stage);
+    assert!(result.tests.iter().all(|test| test.passed));
+    let response = result.response.expect("response");
+    assert_eq!(response.body, plaintext);
+    assert_eq!(response.size, plaintext.len());
+    assert_eq!(
+        response.headers,
+        vec![postino_core::ResolvedField {
+            name: "Content-Type".to_string(),
+            value: "application/json".to_string(),
+        }]
+    );
+}

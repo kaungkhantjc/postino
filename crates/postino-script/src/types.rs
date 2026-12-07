@@ -28,15 +28,14 @@ pub struct ScriptRequest {
 }
 
 /// The response as seen by a `post` script: the `res` global of `docs/scripting.md`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ScriptResponse {
     /// The HTTP status code.
     pub status: u16,
     /// The response headers, in the order received.
     pub headers: Vec<KeyValue>,
-    /// The response body, decoded as UTF-8 (lossily, if the body is not valid UTF-8) so it can
-    /// be handed to the script as a plain JavaScript string.
-    pub body: String,
+    /// The raw response body bytes, kept binary-safe without premature UTF-8 conversion.
+    pub body: Vec<u8>,
     /// Total time spent sending the request and receiving the response, in milliseconds.
     pub time_ms: u128,
     /// The response body size in bytes.
@@ -113,6 +112,8 @@ pub struct PostContext {
 /// variable changes happened before it was thrown.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PostOutcome {
+    /// The response, with whatever changes the script made to `res.body` and `res.headers`.
+    pub response: ScriptResponse,
     /// The final state of the request-scoped variables.
     pub vars: Vec<KeyValue>,
     /// Every `env.set`/`env.unset` call the script made, in order.

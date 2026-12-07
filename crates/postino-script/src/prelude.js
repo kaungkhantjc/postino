@@ -133,16 +133,90 @@
 
     if (isPost) {
         var resHeaders = toEntries(input.response.headers);
-        globalThis.res = {
+        var resBytes = null;
+        var resBody = null;
+        var resSize = input.response.size;
+        var resBodyKind = "none";
+
+        function getResBytes() {
+            if (resBytes === null) {
+                resBytes =
+                    resBodyKind === "text"
+                        ? globalThis.__utf8Encode(resBody)
+                        : globalThis.__resOriginalBytes();
+            }
+            return resBytes;
+        }
+
+        function getResBody() {
+            if (resBody === null) {
+                resBody =
+                    resBodyKind === "bytes"
+                        ? globalThis.__utf8Decode(resBytes)
+                        : globalThis.__resOriginalText();
+            }
+            return resBody;
+        }
+
+        function setResBody(value) {
+            if (value instanceof Uint8Array) {
+                resBytes = new Uint8Array(value);
+                resBody = null;
+                resSize = resBytes.byteLength;
+                resBodyKind = "bytes";
+                globalThis.__resBytes = resBytes;
+            } else if (value instanceof ArrayBuffer) {
+                resBytes = new Uint8Array(new Uint8Array(value));
+                resBody = null;
+                resSize = resBytes.byteLength;
+                resBodyKind = "bytes";
+                globalThis.__resBytes = resBytes;
+            } else if (ArrayBuffer.isView(value)) {
+                resBytes = new Uint8Array(
+                    new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+                );
+                resBody = null;
+                resSize = resBytes.byteLength;
+                resBodyKind = "bytes";
+                globalThis.__resBytes = resBytes;
+            } else {
+                var text = String(value);
+                resBody = text;
+                resBytes = null;
+                resSize = globalThis.__utf8ByteLen(text);
+                resBodyKind = "text";
+                globalThis.__resBodyText = text;
+            }
+        }
+
+        var res = {
             status: input.response.status,
-            headers: makeHeaders(resHeaders, true),
-            body: input.response.body,
+            headers: makeHeaders(resHeaders, false),
             timeMs: input.response.time_ms,
-            size: input.response.size,
             json: function () {
-                return JSON.parse(input.response.body);
+                return JSON.parse(getResBody());
+            },
+            setBody: setResBody,
+            setHeader: function (name, value) {
+                entriesSet(resHeaders, name, value, true);
             },
         };
+        Object.defineProperty(res, "body", {
+            enumerable: true,
+            get: getResBody,
+            set: setResBody,
+        });
+        Object.defineProperty(res, "bodyBytes", {
+            enumerable: true,
+            get: getResBytes,
+        });
+        Object.defineProperty(res, "size", {
+            enumerable: true,
+            get: function () {
+                return resSize;
+            },
+        });
+        globalThis.res = res;
     }
 
     // --- vars ----------------------------------------------------------------------------------
@@ -341,12 +415,18 @@
     globalThis.__collect = function () {
         var out = {
             request: null,
+            response: null,
             vars: varsEntries,
             env_changes: envChanges,
             tests: testResults,
             console: consoleLines,
         };
-        if (!isPost) {
+        if (isPost) {
+            out.response = {
+                headers: resHeaders,
+                body_kind: resBodyKind,
+            };
+        } else {
             out.request = {
                 method: reqState.method,
                 url: reqState.url,

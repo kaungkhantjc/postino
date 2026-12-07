@@ -43,12 +43,24 @@ pre-script source.
 
 ### `res` (post only)
 
-- `res.status`: number.
-- `res.headers.get(name)`: case insensitive, read-only, `set`/`remove` throw.
+- `res.status`: number (read-only).
+- `res.headers`: `get(name)`, `set(name, value)`, `remove(name)`. Header names are case
+  insensitive, matching `req.headers`: `set("content-type", ...)` replaces an existing
+  `Content-Type` and keeps its spelling.
+- `res.setHeader(name, value)`: shorthand for `res.headers.set(name, value)`.
 - `res.body`: the response body as a string (decoded as UTF-8, lossily if it is not valid UTF-8).
-- `res.json()`: `JSON.parse(res.body)`. Throws if the body is not valid JSON.
+  Writable: assigning `res.body = value` delegates to `res.setBody(value)`.
+- `res.bodyBytes`: the raw response body bytes as a `Uint8Array` (backed by an `ArrayBuffer`),
+  preserved without UTF-8 conversion so binary payloads are never corrupted.
+- `res.setBody(value)`: replaces the response body with a string (encoded as UTF-8), a
+  `Uint8Array`, an `ArrayBuffer` or any typed array view. Updates `res.body`, `res.bodyBytes`,
+  `res.size` and subsequent `res.json()` calls.
+- `res.json()`: `JSON.parse(res.body)`. Throws if the current body is not valid JSON.
 - `res.timeMs`: total time from opening the connection to reading the last byte, in milliseconds.
-- `res.size`: the body size in bytes.
+- `res.size`: the body size in bytes (reflects the updated byte length after `res.setBody`).
+
+Any changes a `post` script makes to the response body or headers are applied to the `Response`
+returned by `postino-runner`, so the UI renders the mutated body, size and headers.
 
 `res` does not exist at all in a `pre` script (there is no response yet).
 

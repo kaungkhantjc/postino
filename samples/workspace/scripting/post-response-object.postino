@@ -9,10 +9,12 @@ test("res properties", () => {
   expect(res.headers.get("Content-Type")).toContain("json");
   expect(res.headers.get("Content-Type")).toBe(res.headers.get("content-type"));
 });
-test("res is read only", () => {
-  let threw = false;
-  try { res.headers.set("X-New", "1"); } catch (error) { threw = true; }
-  expect(threw).toBe(true);
+test("res is mutable", () => {
+  expect(res.bodyBytes instanceof Uint8Array).toBe(true);
+  res.setHeader("X-Mutated", "1");
+  expect(res.headers.get("x-mutated")).toBe("1");
+  res.headers.remove("X-Mutated");
+  expect(res.headers.get("X-Mutated")).toBe(undefined);
 });
 test("req is read only in post", () => {
   let threw = false;

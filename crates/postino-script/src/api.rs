@@ -186,23 +186,50 @@ const REQ_MEMBERS: &[ApiEntry] = &[
     ),
 ];
 
-const RES_HEADERS_MEMBERS: &[ApiEntry] = &[ApiEntry::function(
-    "get",
-    "get(name)",
-    "Returns the value of the response header, matched case insensitively, or undefined.",
-)];
+const RES_HEADERS_MEMBERS: &[ApiEntry] = &[
+    ApiEntry::function(
+        "get",
+        "get(name)",
+        "Returns the value of the response header, matched case insensitively, or undefined.",
+    ),
+    ApiEntry::function(
+        "set",
+        "set(name, value)",
+        "Sets a response header, keeping the spelling of an existing one.",
+    ),
+    ApiEntry::function(
+        "remove",
+        "remove(name)",
+        "Removes the response header, matched case insensitively.",
+    ),
+];
 
 const RES_MEMBERS: &[ApiEntry] = &[
     ApiEntry::property("status", "number", "The HTTP status code of the response."),
     ApiEntry::object(
         "headers",
-        "The response headers, read-only.",
+        "The response headers, writable in a post script.",
         RES_HEADERS_MEMBERS,
     ),
     ApiEntry::property(
         "body",
         "string",
-        "The response body as text, decoded as UTF-8.",
+        "The response body as text, decoded as UTF-8. Writable in a post script.",
+    ),
+    ApiEntry::property(
+        "bodyBytes",
+        "Uint8Array",
+        "The raw response body bytes as a Uint8Array.",
+    ),
+    ApiEntry::function(
+        "setBody",
+        "setBody(body)",
+        "Replaces the response body with a string, Uint8Array, ArrayBuffer or typed array view.",
+    ),
+    ApiEntry::function(
+        "setHeader",
+        "setHeader(name, value)",
+        "Sets a response header, keeping the spelling of an existing one.",
     ),
     ApiEntry::function(
         "json",
@@ -470,13 +497,8 @@ mod tests {
     }
 
     /// Members the sandbox has on purpose that the schema leaves out because offering them would
-    /// only be noise: `res.headers` shares its implementation with `req.headers`, so it has
-    /// `set` and `remove`, which always throw, and `.not` can be chained again.
-    const UNLISTED: &[(&str, &str)] = &[
-        ("res.headers", "set"),
-        ("res.headers", "remove"),
-        ("expect(1).not", "not"),
-    ];
+    /// only be noise: `.not` can be chained again.
+    const UNLISTED: &[(&str, &str)] = &[("expect(1).not", "not")];
 
     /// Compares the members of `entry`, reached with `expression`, then recurses.
     fn check_entry(ctx: &Ctx<'_>, expression: &str, entry: &ApiEntry) {
