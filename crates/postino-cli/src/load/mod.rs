@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use postino_core::Request;
+use postino_core::{CollectionSettings, Request};
 use postino_load::history::{self, LoadConfigSummary, RunRecord};
 use postino_load::{LoadConfig, LoadRun, LoadSnapshot, LoadTarget, SampleLog, StatusKey};
 use postino_runner::SessionEnv;
@@ -156,7 +156,13 @@ pub(crate) fn execute(args: &LoadArgs, hooks: &dyn AppHooks) -> Result<u8, CliEr
         let request = workspace
             .load_request(&entry.id)
             .map_err(|error| CliError::file(format!("{}: {error}", entry.id)))?;
-        targets.push(LoadTarget::new(stem(&entry.id), request));
+        let collections: Vec<CollectionSettings> = workspace
+            .collection_chain(&entry.id)
+            .map_err(|error| CliError::file(format!("{}: {error}", entry.id)))?
+            .into_iter()
+            .map(|(_, settings)| settings)
+            .collect();
+        targets.push(LoadTarget::new(stem(&entry.id), request).with_collections(collections));
     }
     let target_rows: Vec<(String, String)> = targets
         .iter()
@@ -176,8 +182,11 @@ pub(crate) fn execute(args: &LoadArgs, hooks: &dyn AppHooks) -> Result<u8, CliEr
     // The OAuth tokens first, outside the dashboard: a browser sign-in prints its address, and a
     // profile that fails would fail every request of the run.
     let session = SessionEnv::new();
-    let requests: Vec<&Request> = targets.iter().map(|target| &target.request).collect();
-    for run in runner.prepare_oauth(&requests, &environment, &session) {
+    let requests: Vec<(&Request, &[CollectionSettings])> = targets
+        .iter()
+        .map(|target| (&target.request, target.collections.as_slice()))
+        .collect();
+    for run in runner.prepare_oauth_with_collections(&requests, &environment, &session) {
         if let Err(error) = &run.result {
             let code = match error {
                 postino_oauth::OAuthError::Send(_) => exit::NETWORK,

@@ -10,6 +10,8 @@ pub enum Auth {
     /// No authorization.
     #[default]
     None,
+    /// Inherit authorization from the enclosing collection chain.
+    Inherit,
     /// HTTP Basic: `Authorization: Basic base64(username:password)`.
     Basic {
         /// The user name.

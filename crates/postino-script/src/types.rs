@@ -42,24 +42,64 @@ pub struct ScriptResponse {
     pub size: usize,
 }
 
-/// A single change a script made to the session environment via `env.set`/`env.unset`.
+/// Where an `env.set` or `env.unset` change is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvScope {
+    /// Kept in memory for the current session only (default).
+    #[default]
+    Session,
+    /// Persisted to `environments/<name>.local.env`.
+    Local,
+    /// Persisted to `environments/<name>.env`.
+    Env,
+}
+
+impl EnvScope {
+    /// Whether this scope persists to an environment file on disk.
+    pub const fn is_persisted(self) -> bool {
+        matches!(self, Self::Local | Self::Env)
+    }
+}
+
+/// A single change a script made to the environment via `env.set`/`env.unset`.
 ///
 /// Kept as an ordered list of changes, rather than just the final state, so a caller
-/// (`postino-runner`) can replay them onto its own `SessionEnv` in the order they happened.
+/// (`postino-runner`) can replay them onto its own `SessionEnv` in the order they happened and
+/// collect persisted changes separately.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvChange {
-    /// `env.set(key, value)`.
+    /// `env.set(key, value, scope?)`.
     Set {
         /// The variable name.
         key: String,
         /// The new value, already converted to a string as `env.set` does in JavaScript.
         value: String,
+        /// Where the change applies (`Session`, `Local`, or `Env`).
+        scope: EnvScope,
     },
-    /// `env.unset(key)`.
+    /// `env.unset(key, scope?)`.
     Unset {
         /// The variable name to remove.
         key: String,
+        /// Where the change applies (`Session`, `Local`, or `Env`).
+        scope: EnvScope,
     },
+}
+
+impl EnvChange {
+    /// The variable name targeted by this change.
+    pub fn key(&self) -> &str {
+        match self {
+            EnvChange::Set { key, .. } | EnvChange::Unset { key, .. } => key,
+        }
+    }
+
+    /// The scope targeted by this change.
+    pub const fn scope(&self) -> EnvScope {
+        match self {
+            EnvChange::Set { scope, .. } | EnvChange::Unset { scope, .. } => *scope,
+        }
+    }
 }
 
 /// Input to [`crate::ScriptEngine::run_pre`].

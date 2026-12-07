@@ -6,10 +6,11 @@
 use std::collections::HashSet;
 
 use postino_core::{
-    Auth, Body, Environment, Request, ResolvedRequest, TemplateWarning, VarScope, VariableKind,
-    variable_spans,
+    Auth, Body, CollectionSettings, Environment, Request, ResolvedRequest, TemplateWarning,
+    VarScope, VariableKind, variable_spans,
 };
 
+use crate::inherit::{effective_request, merge_vars};
 use crate::resolve::{MultipartFiles, resolve};
 use crate::session_env::SessionEnv;
 
@@ -60,13 +61,29 @@ pub struct Preview {
 /// script, so nothing can populate it. This makes `preview` safe to call on every keystroke.
 #[must_use]
 pub fn preview(request: &Request, environment: &Environment, session_env: &SessionEnv) -> Preview {
+    preview_with_collections(request, &[], environment, session_env)
+}
+
+/// [`preview`], merging `collections` (ordered outermost to innermost) onto `request` first:
+/// effective headers, effective auth, and collection variables (`session_env` > `collection_vars`
+/// > `environment`).
+#[must_use]
+pub fn preview_with_collections(
+    request: &Request,
+    collections: &[CollectionSettings],
+    environment: &Environment,
+    session_env: &SessionEnv,
+) -> Preview {
+    let effective = effective_request(request, collections);
+    let collection_vars = merge_vars(collections);
     let scope = VarScope {
         request_vars: &[],
         session_env: session_env.as_slice(),
+        collection_vars: &collection_vars,
         environment: &environment.variables,
     };
-    let (resolved, warnings, _) = resolve(request, &scope, MultipartFiles::Names);
-    let unknown_variables = find_unknown_variables(request, &scope);
+    let (resolved, warnings, _) = resolve(&effective, &scope, MultipartFiles::Names);
+    let unknown_variables = find_unknown_variables(&effective, &scope);
     Preview {
         resolved,
         warnings,
@@ -81,6 +98,17 @@ pub struct UsedVariable {
     pub name: String,
     /// Where it was found.
     pub location: VariableLocation,
+}
+
+/// [`used_variables`], after merging `collections` (ordered outermost to innermost) onto `request`
+/// so inherited headers and inherited auth are scanned too.
+#[must_use]
+pub fn used_variables_with_collections(
+    request: &Request,
+    collections: &[CollectionSettings],
+) -> Vec<UsedVariable> {
+    let effective = effective_request(request, collections);
+    used_variables(&effective)
 }
 
 /// Every variable marker in the fields of `request` that are sent (the URL, the enabled query
@@ -118,7 +146,7 @@ pub fn used_variables(request: &Request) -> Vec<UsedVariable> {
         scan(&header.value, VariableLocation::Header(header.key.clone()));
     }
     match &request.auth {
-        Auth::None => {}
+        Auth::None | Auth::Inherit => {}
         Auth::Basic { username, password } => {
             scan(username, VariableLocation::Auth);
             scan(password, VariableLocation::Auth);

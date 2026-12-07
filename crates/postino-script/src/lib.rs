@@ -24,7 +24,8 @@ pub use error::ScriptError;
 pub use noop::NoopEngine;
 pub use quickjs_engine::QuickJsEngine;
 pub use types::{
-    EnvChange, PostContext, PostOutcome, PreContext, PreOutcome, ScriptRequest, ScriptResponse,
+    EnvChange, EnvScope, PostContext, PostOutcome, PreContext, PreOutcome, ScriptRequest,
+    ScriptResponse,
 };
 
 use std::ops::RangeInclusive;

@@ -67,7 +67,7 @@ Creates a user. Needs an admin token.
     <thead><tr><th>Marker</th><th>Content</th></tr></thead>
     <tbody>
         <tr><td><code>::: query</code></td><td>Query parameters, <code>key = value</code> lines</td></tr>
-        <tr><td><code>::: auth basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code></td><td>Authorization, <code>field = value</code> lines</td></tr>
+        <tr><td><code>::: auth inherit</code>, <code>none</code>, <code>basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code></td><td>Authorization, <code>field = value</code> lines (<code>inherit</code> and <code>none</code> take no lines)</td></tr>
         <tr><td><code>::: body json</code></td><td>Raw JSON text</td></tr>
         <tr><td><code>::: body text</code></td><td>Raw text</td></tr>
         <tr><td><code>::: body xml</code></td><td>Raw XML text</td></tr>
@@ -81,7 +81,7 @@ Creates a user. Needs an admin token.
 <ul>
     <li>Kinds are case sensitive: <code>::: Query</code> is an error.</li>
     <li>Each kind appears at most once. A second <code>::: body</code>, even of another type, is an error.</li>
-    <li><code>query</code>, <code>pre</code>, <code>post</code> and <code>docs</code> take no argument. <code>body</code> requires exactly one: <code>json</code>, <code>text</code>, <code>xml</code> or <code>form</code>. <code>auth</code> requires exactly one too: <code>basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code>.</li>
+    <li><code>query</code>, <code>pre</code>, <code>post</code> and <code>docs</code> take no argument. <code>body</code> requires exactly one: <code>json</code>, <code>text</code>, <code>xml</code> or <code>form</code>. <code>auth</code> requires exactly one too: <code>inherit</code>, <code>none</code>, <code>basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code>.</li>
     <li>A section's content is every line up to the next marker or the end of the file. Blank lines at the end of a section are dropped; blank lines inside it are kept.</li>
     <li>Blank lines between sections are ignored. Any other line where a section marker is expected is an error.</li>
     <li>Sections can be written in any order. Postino writes them in a fixed order (see below).</li>
@@ -117,6 +117,7 @@ verbose
     </tbody>
 </table></div>
 <ul>
+    <li><strong><code>inherit</code> and <code>none</code>:</strong> <code>::: auth inherit</code> inherits authorization from the enclosing <code>.collection.postino</code> chain; <code>::: auth none</code> explicitly disables inherited authorization. Newly created requests default to <code>::: auth inherit</code>, while existing request files without a <code>::: auth</code> section keep <code>none</code>.</li>
     <li>Each line is split at the first <code>=</code>, both sides trimmed. A value can contain <code>=</code>, but its spaces at the start and the end are dropped.</li>
     <li>A line starting with <code>#</code> is a comment. Blank lines are ignored.</li>
     <li>A field the type does not have, the same field twice, a line without <code>=</code> or an <code>in</code> other than <code>header</code> or <code>query</code> is an error.</li>
@@ -179,6 +180,27 @@ Accept: */*
         <tr><td><code>section "pre" does not take an argument</code></td><td>An argument after <code>query</code>, <code>pre</code>, <code>post</code> or <code>docs</code>.</td></tr>
     </tbody>
 </table></div>
+
+<h2 id="collection-files">Collection settings files (<code>.collection.postino</code>)</h2>
+<p>A subfolder can hold a <code>.collection.postino</code> file with shared settings for every request beneath it. Unlike a request file, it has no request line:</p>
+```postino title="orders/.collection.postino"
+X-Tenant: {{tenantId}}
+
+::: vars
+apiVersion = v2
+
+::: auth bearer
+token = {{token}}
+
+::: pre
+req.headers.set("X-Trace", util.uuid());
+```
+<ul>
+    <li><strong>Headers:</strong> optional header lines at the top of the file, using the same syntax as a request's header block (including <code>#</code> to disable).</li>
+    <li><strong>Sections:</strong> <code>::: vars</code> (<code>key = value</code> lines, <code>#</code> to disable), <code>::: auth &lt;type&gt;</code>, <code>::: pre</code> and <code>::: post</code>, written in that canonical order.</li>
+    <li><strong>Auth defaults:</strong> an omitted <code>::: auth</code> section in <code>.collection.postino</code> means <code>inherit</code>. An explicit opt-out is written as <code>::: auth none</code>.</li>
+    <li><strong>Empty files:</strong> when no headers, variables or scripts are set and auth is <code>inherit</code>, saving deletes <code>.collection.postino</code>.</li>
+</ul>
 
 <h2 id="environment-files">Environment files</h2>
 <p><code>environments/&lt;name&gt;.env</code> holds the shared variables of an environment, and the optional <code>environments/&lt;name&gt;.local.env</code> the private ones, which override it.</p>

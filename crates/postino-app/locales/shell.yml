@@ -100,6 +100,11 @@ _version: 2
   es: "Prueba de carga..."
   gl: "Proba de carga..."
   it: "Test di carico..."
+"shell.sidebar.collection_settings":
+  en: "Collection settings"
+  es: "Ajustes de colección"
+  gl: "Axustes de colección"
+  it: "Impostazioni raccolta"
 "shell.sidebar.duplicate":
   en: "Duplicate"
   es: "Duplicar"

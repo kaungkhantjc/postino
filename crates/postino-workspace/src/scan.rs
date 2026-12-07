@@ -10,7 +10,7 @@ use postino_core::Method;
 use crate::error::WorkspaceError;
 use crate::ids::path_to_id;
 use crate::tree::{Folder, Node, RequestEntry, sort_nodes};
-use crate::{ENVIRONMENTS_FOLDER, REQUEST_EXTENSION};
+use crate::{COLLECTION_FILE, ENVIRONMENTS_FOLDER, REQUEST_EXTENSION};
 
 /// Folder names skipped at every level, besides hidden ones: build and dependency folders that
 /// never hold requests and can hold hundreds of thousands of files.
@@ -153,6 +153,9 @@ struct Scanned {
     /// Whether the folder holds anything besides hidden entries and skipped folders, so an
     /// empty folder can be told apart from one whose content was all pruned.
     has_entries: bool,
+    /// Whether the folder holds a `.collection.postino` file, which keeps it listed as a
+    /// collection even when it has no requests yet.
+    has_collection_file: bool,
 }
 
 /// Scans `dir` (a subdirectory of `root`, or `root` itself when `is_root` is `true`), following
@@ -166,6 +169,7 @@ fn scan_folder(
 ) -> Result<Scanned, WorkspaceError> {
     let mut nodes = Vec::new();
     let mut has_entries = false;
+    let mut has_collection_file = false;
     let entries = fs::read_dir(dir).map_err(|source| WorkspaceError::Io {
         path: dir.to_path_buf(),
         source,
@@ -181,6 +185,12 @@ fn scan_folder(
         };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name == COLLECTION_FILE {
+            if !is_root && entry.file_type().is_ok_and(|t| t.is_file()) {
+                has_collection_file = true;
+            }
+            continue;
+        }
         if name.starts_with('.') {
             continue;
         }
@@ -210,7 +220,7 @@ fn scan_folder(
                 }
                 Err(error) => return Err(error),
             };
-            if children.nodes.is_empty() && children.has_entries {
+            if children.nodes.is_empty() && children.has_entries && !children.has_collection_file {
                 continue;
             }
             let id = path_to_id(root, &path);
@@ -241,7 +251,11 @@ fn scan_folder(
     }
 
     sort_nodes(&mut nodes);
-    Ok(Scanned { nodes, has_entries })
+    Ok(Scanned {
+        nodes,
+        has_entries,
+        has_collection_file,
+    })
 }
 
 /// What the scan keeps of one `.postino` file.
@@ -367,5 +381,34 @@ mod tests {
             }
         }
         assert_eq!(seen, 50);
+    }
+
+    #[test]
+    fn collection_file_is_not_listed_as_a_request_and_keeps_its_folder_visible() {
+        let dir = TempDir::new().expect("temp dir");
+        fs::write(dir.path().join(COLLECTION_FILE), "X-Root: ignored\n").expect("write root");
+        fs::create_dir(dir.path().join("only-settings")).expect("mkdir");
+        fs::write(
+            dir.path().join("only-settings").join(COLLECTION_FILE),
+            "X-Team: core\n",
+        )
+        .expect("write");
+        fs::create_dir(dir.path().join("with-notes")).expect("mkdir");
+        fs::write(
+            dir.path().join("with-notes").join(COLLECTION_FILE),
+            "X-Team: docs\n",
+        )
+        .expect("write");
+        fs::write(dir.path().join("with-notes/README.md"), "# notes\n").expect("write");
+
+        let nodes = scan_workspace(dir.path(), None).expect("scan");
+        let names: Vec<&str> = nodes.iter().map(Node::name).collect();
+        assert_eq!(names, vec!["only-settings", "with-notes"]);
+        for node in &nodes {
+            let Node::Folder(folder) = node else {
+                panic!("expected only folders, got {node:?}");
+            };
+            assert!(folder.children.is_empty());
+        }
     }
 }

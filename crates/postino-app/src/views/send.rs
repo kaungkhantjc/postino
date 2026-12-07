@@ -8,9 +8,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::*;
-use postino_core::Environment;
+use postino_core::{CollectionSettings, Environment};
 use postino_oauth::Force;
 use postino_runner::{FailedStage, RunResult, Runner};
+use postino_script::{EnvChange as ScriptEnvChange, EnvScope};
+use postino_workspace::{EnvChange as WorkspaceEnvChange, EnvLayer};
 
 use crate::state::console::ConsoleTimeline;
 use crate::state::run_log;
@@ -83,21 +85,33 @@ impl AppView {
             .map(|workspace| workspace.root().to_path_buf());
         let mut session_env = self.state.session_env.clone();
         let oauth = self.oauth_config(&tab_id);
+        let collections: Vec<CollectionSettings> = self
+            .state
+            .collection_chain(&tab_id)
+            .into_iter()
+            .map(|(_, settings)| settings)
+            .collect();
         // A sign-in still waiting belongs to the send this one replaces.
         self.cancel_sign_in(cx);
 
         let task = cx.spawn(async move |this, cx| {
             // The actual pipeline (pre script, interpolation, HTTP, post script) runs on a
-            // background thread: `Runner::run` blocks on the HTTP call and can run a script for
-            // up to 5 seconds, neither of which should stall the UI thread.
+            // background thread: `Runner::run_with_collections` blocks on the HTTP call and can
+            // run scripts for up to 5 seconds, neither of which should stall the UI thread.
             let (result, session_env, shape, console) = cx
                 .background_spawn(async move {
                     let started = Instant::now();
                     let runner = Runner::new(engine, options)
                         .with_base_dir(base_dir)
                         .with_oauth(oauth);
-                    let result =
-                        run_with_force(&runner, &request, &environment, &mut session_env, force);
+                    let result = run_with_force(
+                        &runner,
+                        &request,
+                        &collections,
+                        &environment,
+                        &mut session_env,
+                        force,
+                    );
                     let environment_name =
                         Some(environment.name.as_str()).filter(|name| !name.is_empty());
                     let console = Arc::new(ConsoleTimeline::build(&result, environment_name));
@@ -126,6 +140,9 @@ impl AppView {
                     }
                 }
                 view.state.session_env = session_env;
+                if !result.persisted_env_changes.is_empty() {
+                    view.apply_persisted_env_changes(&result.persisted_env_changes);
+                }
                 if view.is_sending(&tab_id) {
                     view.sending = None;
                 }
@@ -153,6 +170,46 @@ impl AppView {
         cx.notify();
     }
 
+    /// Persists `Local` / `Env` script env changes to disk for the active environment, clears
+    /// those keys from `SessionEnv`, and reloads the active environment. Falls back to keeping
+    /// the values in `SessionEnv` with a warning when no environment is active or a write fails.
+    fn apply_persisted_env_changes(&mut self, changes: &[ScriptEnvChange]) {
+        let Some(workspace) = self.state.workspace.as_ref() else {
+            log::warn!("ignoring persisted env scope without an open workspace; kept in session");
+            return;
+        };
+        let Some(env_name) = self
+            .state
+            .active_environment
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        else {
+            log::warn!(
+                "ignoring persisted env scope without an active environment; kept in session"
+            );
+            return;
+        };
+        let ws_changes = to_workspace_env_changes(changes);
+        if ws_changes.is_empty() {
+            return;
+        }
+        let env_name = env_name.to_string();
+        match workspace.apply_env_updates(&env_name, &ws_changes) {
+            Ok(()) => {
+                for change in changes {
+                    self.state.session_env.unset(change.key());
+                }
+                self.reload_open_environment_tab(&env_name);
+                self.refresh_environments();
+            }
+            Err(error) => {
+                log::warn!(
+                    "cannot persist environment changes for {env_name:?}: {error}; kept in session"
+                );
+            }
+        }
+    }
+
     /// Cancels the request currently in flight, if any, by dropping its `Task`.
     pub(crate) fn cancel_send(&mut self, cx: &mut Context<Self>) {
         if self.sending.take().is_some() {
@@ -168,11 +225,22 @@ impl AppView {
 fn run_with_force(
     runner: &Runner,
     request: &postino_core::Request,
+    collections: &[CollectionSettings],
     environment: &Environment,
     session_env: &mut postino_runner::SessionEnv,
     force: Force,
 ) -> RunResult {
-    let forced = match (&request.auth, force) {
+    let effective_auth = if request.auth != postino_core::Auth::Inherit {
+        &request.auth
+    } else {
+        collections
+            .iter()
+            .rev()
+            .map(|collection| &collection.auth)
+            .find(|auth| **auth != postino_core::Auth::Inherit)
+            .unwrap_or(&postino_core::Auth::None)
+    };
+    let forced = match (effective_auth, force) {
         (_, Force::None) => None,
         (postino_core::Auth::OAuth2 { profile, scope }, force) => {
             Some(runner.oauth_token(profile, scope, environment, session_env, force))
@@ -194,9 +262,11 @@ fn run_with_force(
                 finished_at: now,
                 oauth: Some(forced),
                 oauth_more: Vec::new(),
+                persisted_env_changes: Vec::new(),
             };
         }
-        let mut result = runner.run(request, environment, session_env);
+        let mut result =
+            runner.run_with_collections(request, collections, environment, session_env);
         if let Some(run) = result.oauth.as_mut() {
             let mut steps = forced.steps;
             steps.append(&mut run.steps);
@@ -205,5 +275,29 @@ fn run_with_force(
         }
         return result;
     }
-    runner.run(request, environment, session_env)
+    runner.run_with_collections(request, collections, environment, session_env)
+}
+
+fn to_workspace_env_changes(changes: &[ScriptEnvChange]) -> Vec<WorkspaceEnvChange> {
+    changes
+        .iter()
+        .filter_map(|change| {
+            let layer = match change.scope() {
+                EnvScope::Local => EnvLayer::Local,
+                EnvScope::Env => EnvLayer::Base,
+                EnvScope::Session => return None,
+            };
+            Some(match change {
+                ScriptEnvChange::Set { key, value, .. } => WorkspaceEnvChange::Set {
+                    layer,
+                    key: key.clone(),
+                    value: value.clone(),
+                },
+                ScriptEnvChange::Unset { key, .. } => WorkspaceEnvChange::Remove {
+                    layer,
+                    key: key.clone(),
+                },
+            })
+        })
+        .collect()
 }

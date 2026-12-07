@@ -11,6 +11,8 @@ pub enum AuthKind {
     /// No auth.
     #[default]
     None,
+    /// Inherit auth from the enclosing collection chain.
+    Inherit,
     /// HTTP Basic.
     Basic,
     /// A bearer token.
@@ -26,6 +28,7 @@ impl AuthKind {
     pub fn of(auth: &Auth) -> Self {
         match auth {
             Auth::None => AuthKind::None,
+            Auth::Inherit => AuthKind::Inherit,
             Auth::Basic { .. } => AuthKind::Basic,
             Auth::Bearer { .. } => AuthKind::Bearer,
             Auth::ApiKey { .. } => AuthKind::ApiKey,
@@ -34,7 +37,8 @@ impl AuthKind {
     }
 
     /// Every kind, in the order the type selector lists them.
-    pub const ALL: [AuthKind; 5] = [
+    pub const ALL: [AuthKind; 6] = [
+        AuthKind::Inherit,
         AuthKind::None,
         AuthKind::Basic,
         AuthKind::Bearer,
@@ -46,6 +50,7 @@ impl AuthKind {
     pub fn label(self) -> String {
         match self {
             AuthKind::None => t!("request.auth.none"),
+            AuthKind::Inherit => t!("request.auth.inherit"),
             AuthKind::Basic => t!("request.auth.basic"),
             AuthKind::Bearer => t!("request.auth.bearer"),
             AuthKind::ApiKey => t!("request.auth.api_key"),
@@ -57,7 +62,7 @@ impl AuthKind {
     /// The fields this kind shows, in order.
     pub fn fields(self) -> &'static [AuthField] {
         match self {
-            AuthKind::None => &[],
+            AuthKind::None | AuthKind::Inherit => &[],
             AuthKind::Basic => &[AuthField::Username, AuthField::Password],
             AuthKind::Bearer => &[AuthField::Token],
             AuthKind::ApiKey => &[AuthField::KeyName, AuthField::KeyValue],
@@ -120,7 +125,7 @@ pub struct AuthStash {
 impl AuthStash {
     fn slot(&mut self, kind: AuthKind) -> Option<&mut Option<Auth>> {
         match kind {
-            AuthKind::None => None,
+            AuthKind::None | AuthKind::Inherit => None,
             AuthKind::Basic => Some(&mut self.basic),
             AuthKind::Bearer => Some(&mut self.bearer),
             AuthKind::ApiKey => Some(&mut self.api_key),
@@ -136,15 +141,22 @@ pub const DEFAULT_API_KEY_NAME: &str = "X-API-Key";
 /// Switches `request.auth` to `kind`, putting the current auth in `stash` and restoring what
 /// `stash` holds for `kind`, or empty fields (an API key starts with [`DEFAULT_API_KEY_NAME`]).
 pub fn set_auth_kind(request: &mut Request, kind: AuthKind, stash: &mut AuthStash) {
-    let current = std::mem::take(&mut request.auth);
+    set_auth_kind_on(&mut request.auth, kind, stash);
+}
+
+/// Switches `auth` to `kind`, stashing the previous value and restoring any stashed value for
+/// `kind`. Shared by request tabs and collection settings tabs.
+pub fn set_auth_kind_on(auth: &mut Auth, kind: AuthKind, stash: &mut AuthStash) {
+    let current = std::mem::take(auth);
     if let Some(slot) = stash.slot(AuthKind::of(&current)) {
         *slot = Some(current);
     }
-    request.auth = stash
+    *auth = stash
         .slot(kind)
         .and_then(Option::take)
         .unwrap_or_else(|| match kind {
             AuthKind::None => Auth::None,
+            AuthKind::Inherit => Auth::Inherit,
             AuthKind::Basic => Auth::Basic {
                 username: String::new(),
                 password: String::new(),
@@ -219,7 +231,7 @@ pub enum Overridden {
 /// The entry that is sent in place of `request`'s auth, if any. See [`Overridden`].
 pub fn overridden_by(request: &Request) -> Option<Overridden> {
     let (name, location) = match &request.auth {
-        Auth::None => return None,
+        Auth::None | Auth::Inherit => return None,
         // An OAuth 2.0 token goes in the Authorization header unless its profile sends it in the
         // query, which is rare enough not to warrant reading the profile here.
         Auth::Basic { .. } | Auth::Bearer { .. } | Auth::OAuth2 { .. } => {

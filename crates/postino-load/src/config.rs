@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use postino_core::Request;
+use postino_core::{CollectionSettings, Request};
 
 /// One request a load test loops over.
 ///
@@ -16,19 +16,30 @@ pub struct LoadTarget {
     /// file stem.
     pub id: String,
     /// The request to send. Interpolated fresh on every iteration by
-    /// [`postino_runner::Runner::run`], so `{{ }}` markers pick up whatever the environment and
-    /// the virtual user's session hold at the time.
+    /// [`postino_runner::Runner::run_with_collections`], so `{{ }}` markers pick up whatever the
+    /// environment, collections, and the virtual user's session hold at the time.
     pub request: Request,
+    /// Enclosing collection settings ordered outermost to innermost, pre-loaded before the run so
+    /// the load loop performs no disk IO.
+    pub collections: Vec<CollectionSettings>,
 }
 
 impl LoadTarget {
-    /// Creates a target named `id` for `request`.
+    /// Creates a target named `id` for `request` with no collection settings.
     #[must_use]
     pub fn new(id: impl Into<String>, request: Request) -> Self {
         Self {
             id: id.into(),
             request,
+            collections: Vec::new(),
         }
+    }
+
+    /// Attaches the enclosing `collections` (ordered outermost to innermost) to this target.
+    #[must_use]
+    pub fn with_collections(mut self, collections: Vec<CollectionSettings>) -> Self {
+        self.collections = collections;
+        self
     }
 }
 

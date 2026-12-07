@@ -4,6 +4,7 @@
 //! that state and turn user input (clicks, key bindings) into calls back into
 //! [`root::AppView`], the single top-level view that owns the app state.
 
+pub mod collection_editor;
 pub mod command_palette;
 pub mod completion;
 pub mod components;

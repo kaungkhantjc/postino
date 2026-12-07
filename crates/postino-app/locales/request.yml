@@ -220,3 +220,28 @@ _version: 2
   es: "cambiar de lenguaje"
   gl: "cambiar de linguaxe"
   it: "cambia linguaggio"
+"request.auth.inherit":
+  en: "Inherit"
+  es: "Heredar"
+  gl: "Herdar"
+  it: "Eredita"
+"request.auth.inherited_from":
+  en: "Inherited from %{folder}: %{auth}"
+  es: "Heredada de %{folder}: %{auth}"
+  gl: "Herdada de %{folder}: %{auth}"
+  it: "Ereditata da %{folder}: %{auth}"
+"request.auth.inherited_none":
+  en: "Inherited: no authorization configured in parent collections."
+  es: "Heredada: sin autorización en las colecciones superiores."
+  gl: "Herdada: sen autorización nas coleccións superiores."
+  it: "Ereditata: nessuna autorizzazione nelle raccolte superiori."
+"request.headers.inherited_title":
+  en: "Inherited from collection"
+  es: "Heredadas de la colección"
+  gl: "Herdadas da colección"
+  it: "Ereditate dalla raccolta"
+"request.variable.origin_collection":
+  en: "from collection"
+  es: "de la colección"
+  gl: "da colección"
+  it: "dalla raccolta"

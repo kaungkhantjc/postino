@@ -79,17 +79,26 @@ never written to disk and are not visible to any other request.
 
 ### `env`
 
-Session overrides of the active environment, the second-priority layer.
+Active environment variables, collection variables, and session overrides.
 
-- `env.get(name)` (an environment value as written in the file, its `{{ }}` markers not expanded)
-- `env.set(name, value)` (value converted with `String(value)`)
-- `env.unset(name)`
+- `env.get(name)`: reads the value visible to scripts, checking `session` overrides first, then
+  merged `collection_vars` (innermost collection wins), then the active `environment`
+  (`.local.env` over `.env`), with `{{ }}` markers left unexpanded.
+- `env.set(name, value, scope?)`: sets `name` to `String(value)`. Optional `scope` is
+  `"session"` (default when omitted or `undefined`), `"local"`, or `"env"`. Passing any other
+  value throws an `Error`.
+- `env.unset(name, scope?)`: removes `name`. Optional `scope` is `"session"` (default),
+  `"local"`, or `"env"`. Passing any other value throws an `Error`.
 
-`env.set`/`env.unset` calls are collected and applied to the app's in-memory `SessionEnv` after
-the script finishes, in the order they were made (a later `env.set("x", ...)` on the same key
-wins). They persist **only for the app session**: they are visible to every later request in the
-same run of the app (so a login token set by one request is visible to the next one) but are
-never written back to an `.env` file, so they are gone the next time Postino is started.
+All `env.set`/`env.unset` calls take effect in `SessionEnv` immediately during the run (so later
+scripts in the same run see the updated value in `env.get()` and `{{ }}` interpolation). Calls
+with `"local"` or `"env"` scope are also collected on `RunResult::persisted_env_changes`; after the
+run completes, `postino-app` and `postino run` write them atomically to
+`environments/<name>.local.env` or `environments/<name>.env` (creating `.local.env` on first write),
+clear those keys from `SessionEnv`, and reload the active environment. If no environment is active
+or a write fails validation/IO, a warning is logged and the value stays in `SessionEnv`. Load tests
+(`postino-load`) never write to `.env` / `.local.env` and keep all changes in memory per virtual
+user.
 
 ### `test(name, fn)`
 
@@ -139,7 +148,13 @@ through the exact same Rust dispatcher (`postino_core::functions::call`).
 
 ## 2. Semantics
 
-- **Pre exception aborts sending.** An uncaught exception in a `::: pre` script (a syntax error or
+- **Collection chaining:** When a request lives inside one or more subfolders that have a
+  `.collection.postino` file, scripts chain in order from **outermost subfolder -> innermost
+  subfolder -> request**, for both `::: pre` and `::: post`. Every script in the chain shares the
+  same `req`, `res` (in `post`), `vars`, and `env` state, so an outer collection pre script can set a
+  header or `vars.set()` value that inner scripts see, and an outer collection post script can
+  transform `res.body` before inner tests run.
+- **Pre exception aborts sending.** An uncaught exception in any `::: pre` script (a syntax error or
   a runtime error) stops the whole run: the request is never sent, and the error is shown as the
   failure of that run.
 - **Post exception is reported, response kept.** An uncaught exception in a `::: post` script does

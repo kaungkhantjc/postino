@@ -1,0 +1,52 @@
+# Collection Settings editor tab. Glossary and rules: docs/i18n.md
+_version: 2
+"collection.tab_label":
+  en: "%{name} (collection)"
+  es: "%{name} (colección)"
+  gl: "%{name} (colección)"
+  it: "%{name} (raccolta)"
+"collection.tab.headers":
+  en: "Headers"
+  es: "Cabeceras"
+  gl: "Cabeceiras"
+  it: "Intestazioni"
+"collection.tab.vars":
+  en: "Variables"
+  es: "Variables"
+  gl: "Variables"
+  it: "Variabili"
+"collection.tab.auth":
+  en: "Auth"
+  es: "Auth"
+  gl: "Auth"
+  it: "Auth"
+"collection.headers.add":
+  en: "Add header"
+  es: "Añadir cabecera"
+  gl: "Engadir cabeceira"
+  it: "Aggiungi intestazione"
+"collection.vars.add":
+  en: "Add variable"
+  es: "Añadir variable"
+  gl: "Engadir variable"
+  it: "Aggiungi variabile"
+"collection.auth.none_hint":
+  en: "Requests in this collection inherit no authorization from parent collections."
+  es: "Las peticiones de esta colección no heredan autorización de colecciones superiores."
+  gl: "As peticións desta colección non herdan autorización de coleccións superiores."
+  it: "Le richieste di questa raccolta non ereditano autorizzazioni dalle raccolte superiori."
+"collection.scripts.pre":
+  en: "Pre-request"
+  es: "Pre-petición"
+  gl: "Pre-petición"
+  it: "Pre-richiesta"
+"collection.scripts.post":
+  en: "Post-response"
+  es: "Post-respuesta"
+  gl: "Post-resposta"
+  it: "Post-risposta"
+"collection.revert":
+  en: "Revert"
+  es: "Revertir"
+  gl: "Reverter"
+  it: "Ripristina"

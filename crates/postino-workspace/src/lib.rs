@@ -38,6 +38,9 @@ pub use workspace::Workspace;
 /// The extension (without the leading dot) of a request file.
 pub(crate) const REQUEST_EXTENSION: &str = "postino";
 
+/// The file name storing collection-level settings inside a collection subfolder.
+pub const COLLECTION_FILE: &str = ".collection.postino";
+
 /// The name of the top-level folder that holds environment files instead of a collection.
 pub(crate) const ENVIRONMENTS_FOLDER: &str = "environments";
 

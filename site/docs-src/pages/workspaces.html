@@ -88,8 +88,19 @@ my-api/
 
 <h2>Creating requests and folders</h2>
 <p>Use the <strong>New request</strong> and <strong>New folder</strong> buttons in the sidebar header to create them at the root, or right click a folder to create them inside it. You can also run <strong>New request</strong> and <strong>New folder</strong> from the command palette.</p>
-<p>A new request is written to disk right away as <code>GET https://example.com</code>, so it is a valid file from the start.</p>
+<p>A new request is written to disk right away as <code>GET https://example.com</code> with <code>::: auth inherit</code>, so it is a valid file from the start and inherits authorization from any parent collection.</p>
 <p>Names are made safe for every operating system: control characters and the characters Windows does not allow (<code>&lt; &gt; : " / \ | ? *</code>) become <code>_</code>, leading dots and trailing dots and spaces are removed, names are cut to 120 characters, and Windows device names such as <code>CON</code> or <code>NUL</code> are changed so the file can be created everywhere. If a file or folder with the same name already exists, Postino reports it and changes nothing.</p>
+
+<h2 id="collection-settings">Collection settings</h2>
+<p>Any subfolder inside a workspace can hold shared settings for the requests and nested folders inside it. Right click a folder in the sidebar and choose <strong>Collection settings</strong> to open its editor tab, backed by a <code>.collection.postino</code> file in that folder. The workspace root itself is not a collection.</p>
+<p>The collection editor has five tabs:</p>
+<ul>
+    <li><strong>Headers:</strong> shared headers added to every request in the folder. An enabled header on a request (or an inner folder) with the same name wins, ignoring case.</li>
+    <li><strong>Variables:</strong> collection-level variables. Inner folders override outer folders, and both sit between session variables and the active environment in the <a href="environments.html#resolution-order">resolution order</a>.</li>
+    <li><strong>Auth:</strong> shared authorization (<strong>Inherit</strong>, <strong>None</strong>, <strong>Basic</strong>, <strong>Bearer</strong>, <strong>API Key</strong> or <strong>OAuth 2.0</strong>). Requests with <strong>Inherit</strong> use the closest parent collection that configures an auth other than <strong>Inherit</strong>.</li>
+    <li><strong>Pre-request</strong> and <strong>Post-response:</strong> shared JavaScript scripts that run around every request in the folder, from outermost folder to innermost folder, before the request's own script.</li>
+</ul>
+<p>When all headers, variables and scripts are empty and auth is set to <strong>Inherit</strong>, saving removes <code>.collection.postino</code> so empty config files never clutter git.</p>
 
 <h2>Duplicating, renaming, moving and deleting</h2>
 <ul>

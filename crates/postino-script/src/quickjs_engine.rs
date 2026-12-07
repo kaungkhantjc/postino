@@ -592,7 +592,7 @@ pub(crate) fn baseline_global_names() -> std::collections::BTreeSet<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::types::{EnvChange, ScriptResponse};
+    use crate::types::{EnvChange, EnvScope, ScriptResponse};
     use postino_core::{ConsoleLevel, KeyValue, TestResult};
     use pretty_assertions::assert_eq;
     use std::time::Duration;
@@ -796,17 +796,85 @@ mod tests {
             vec![
                 EnvChange::Set {
                     key: "x".to_string(),
-                    value: "y".to_string()
+                    value: "y".to_string(),
+                    scope: EnvScope::Session,
                 },
                 EnvChange::Set {
                     key: "x".to_string(),
-                    value: "z".to_string()
+                    value: "z".to_string(),
+                    scope: EnvScope::Session,
                 },
                 EnvChange::Unset {
-                    key: "w".to_string()
+                    key: "w".to_string(),
+                    scope: EnvScope::Session,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn env_set_and_unset_record_optional_scope_and_reject_invalid() {
+        let mut ctx = pre_ctx();
+        ctx.env.push(KeyValue::new("a", "1"));
+        let script = r#"
+            env.set("k_default", "v0");
+            env.set("k_session", "v1", "session");
+            env.set("k_local", "v2", "local");
+            env.set("k_env", "v3", "env");
+            env.unset("k_local", "local");
+            env.unset("k_env", "env");
+            env.unset("a", undefined);
+        "#;
+        let outcome = engine().run_pre(script, ctx).expect("script runs fine");
+        assert_eq!(
+            outcome.env_changes,
+            vec![
+                EnvChange::Set {
+                    key: "k_default".to_string(),
+                    value: "v0".to_string(),
+                    scope: EnvScope::Session,
+                },
+                EnvChange::Set {
+                    key: "k_session".to_string(),
+                    value: "v1".to_string(),
+                    scope: EnvScope::Session,
+                },
+                EnvChange::Set {
+                    key: "k_local".to_string(),
+                    value: "v2".to_string(),
+                    scope: EnvScope::Local,
+                },
+                EnvChange::Set {
+                    key: "k_env".to_string(),
+                    value: "v3".to_string(),
+                    scope: EnvScope::Env,
+                },
+                EnvChange::Unset {
+                    key: "k_local".to_string(),
+                    scope: EnvScope::Local,
+                },
+                EnvChange::Unset {
+                    key: "k_env".to_string(),
+                    scope: EnvScope::Env,
+                },
+                EnvChange::Unset {
+                    key: "a".to_string(),
+                    scope: EnvScope::Session,
+                },
+            ]
+        );
+
+        let err = engine()
+            .run_pre(r#"env.set("x", "1", "global");"#, pre_ctx())
+            .unwrap_err();
+        assert!(matches!(err, ScriptError::Runtime { ref message, .. }
+                if message.contains(r#"invalid env scope "global""#)));
+
+        let err = engine()
+            .run_pre(r#"env.unset("x", "disk");"#, pre_ctx())
+            .unwrap_err();
+        assert!(matches!(err, ScriptError::Runtime { ref message, .. }
+                if message.contains(r#"invalid env scope "disk""#)));
     }
 
     // --- request mutation in pre, read-only in post ---------------------------------------------

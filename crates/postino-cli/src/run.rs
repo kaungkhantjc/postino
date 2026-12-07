@@ -6,7 +6,8 @@ use std::path::Path;
 
 use postino_core::log_safe;
 use postino_runner::{RunResult, SessionEnv};
-use postino_workspace::{Node, RequestEntry, Workspace};
+use postino_script::{EnvChange as ScriptEnvChange, EnvScope};
+use postino_workspace::{EnvChange as WorkspaceEnvChange, EnvLayer, Node, RequestEntry, Workspace};
 
 use crate::args::{OutputFormat, RunArgs};
 use crate::context::{self, WorkspaceLookup};
@@ -232,7 +233,7 @@ pub fn execute(args: &RunArgs, out: &mut dyn Write, style: Style) -> Result<u8, 
     if selected.is_empty() {
         return Err(CliError::file("no request to run"));
     }
-    let environment = context::environment(&args.common, Some(&workspace))?;
+    let mut environment = context::environment(&args.common, Some(&workspace))?;
     let mut options = context::send_options(&args.send)?;
     let verbose = args.verbose.then(|| {
         let (verbose, trace) = Verbose::new(Style::stderr(args.common.no_color));
@@ -254,14 +255,32 @@ pub fn execute(args: &RunArgs, out: &mut dyn Write, style: Style) -> Result<u8, 
     let mut session = SessionEnv::new();
     let mut records = Vec::new();
     for entry in selected {
-        let record = match workspace.load_request(&entry.id) {
-            Ok(request) => {
+        let loaded = workspace.load_request(&entry.id).and_then(|request| {
+            let collections: Vec<postino_core::CollectionSettings> = workspace
+                .collection_chain(&entry.id)?
+                .into_iter()
+                .map(|(_, settings)| settings)
+                .collect();
+            Ok((request, collections))
+        });
+        let record = match loaded {
+            Ok((request, collections)) => {
                 if let Some(verbose) = &verbose {
                     let _ = out.flush();
                     eprintln!("* {}", entry.id);
                     verbose.start();
                 }
-                let result = runner.run(&request, &environment, &mut session);
+                let result =
+                    runner.run_with_collections(&request, &collections, &environment, &mut session);
+                if !result.persisted_env_changes.is_empty() {
+                    apply_persisted_env_changes(
+                        &workspace,
+                        &args.common,
+                        &mut environment,
+                        &mut session,
+                        &result.persisted_env_changes,
+                    );
+                }
                 if let Some(verbose) = &verbose {
                     eprint!("{}", verbose.exchange(&result));
                 }
@@ -339,6 +358,67 @@ pub fn execute(args: &RunArgs, out: &mut dyn Write, style: Style) -> Result<u8, 
     }
     out.flush().map_err(write_err)?;
     Ok(totals.code)
+}
+
+fn apply_persisted_env_changes(
+    workspace: &Workspace,
+    common: &crate::args::CommonArgs,
+    environment: &mut postino_core::Environment,
+    session: &mut SessionEnv,
+    changes: &[ScriptEnvChange],
+) {
+    let stderr_style = Style::stderr(common.no_color);
+    if environment.name.is_empty() {
+        eprintln!(
+            "{} ignoring persisted env scope without an active environment; kept in session",
+            stderr_style.yellow("warning:")
+        );
+        return;
+    }
+    let ws_changes: Vec<WorkspaceEnvChange> = changes
+        .iter()
+        .filter_map(|change| {
+            let layer = match change.scope() {
+                EnvScope::Local => EnvLayer::Local,
+                EnvScope::Env => EnvLayer::Base,
+                EnvScope::Session => return None,
+            };
+            Some(match change {
+                ScriptEnvChange::Set { key, value, .. } => WorkspaceEnvChange::Set {
+                    layer,
+                    key: key.clone(),
+                    value: value.clone(),
+                },
+                ScriptEnvChange::Unset { key, .. } => WorkspaceEnvChange::Remove {
+                    layer,
+                    key: key.clone(),
+                },
+            })
+        })
+        .collect();
+    if ws_changes.is_empty() {
+        return;
+    }
+    match workspace.apply_env_updates(&environment.name, &ws_changes) {
+        Ok(()) => {
+            for change in changes {
+                session.unset(change.key());
+            }
+            match context::environment(common, Some(workspace)) {
+                Ok(reloaded) => *environment = reloaded,
+                Err(error) => eprintln!(
+                    "{} cannot reload environment {:?}: {error}",
+                    stderr_style.yellow("warning:"),
+                    environment.name
+                ),
+            }
+        }
+        Err(error) => eprintln!(
+            "{} cannot persist environment changes for {:?}: {error}; kept in session",
+            stderr_style.yellow("warning:"),
+            environment.name
+        ),
+    }
 }
 
 #[cfg(test)]

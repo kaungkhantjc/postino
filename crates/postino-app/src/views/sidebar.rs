@@ -733,6 +733,19 @@ fn build_context_menu(
                 );
             },
         ));
+
+        let collection_weak = weak.clone();
+        let collection_id = id.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t!("shell.sidebar.collection_settings")).on_click(
+                move |_, _window, cx| {
+                    let collection_id = collection_id.clone();
+                    let _ = collection_weak.update(cx, |view, cx| {
+                        view.open_collection_tab(collection_id, cx);
+                    });
+                },
+            ),
+        );
         menu = menu.separator();
     }
 

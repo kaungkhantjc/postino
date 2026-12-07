@@ -115,6 +115,42 @@ impl AppView {
         cx.notify();
     }
 
+    /// Reloads an already-open, clean environment tab for `name` from disk and invalidates its
+    /// cached input entities so newly persisted variables appear immediately. Skips dirty tabs so
+    /// unsaved edits are never overwritten.
+    pub(crate) fn reload_open_environment_tab(&mut self, name: &str) {
+        let tab_id = crate::state::env_edit::tab_id(name);
+        let Some(index) = self.state.tabs.index_of(&tab_id) else {
+            return;
+        };
+        if self.state.tabs.get(index).is_none_or(|tab| tab.dirty) {
+            return;
+        }
+        let Some(workspace) = self.state.workspace.as_ref() else {
+            return;
+        };
+        let layers = match workspace.load_environment_layers(name) {
+            Ok(layers) => layers,
+            Err(error) => {
+                log_workspace_error(&format!("reload environment {name:?}"), &error);
+                return;
+            }
+        };
+        if let Some(edit) = self
+            .state
+            .tabs
+            .get_mut(index)
+            .and_then(|tab| tab.environment_mut())
+        {
+            let mut reloaded = EnvEditTab::load(name, &layers);
+            reloaded.set_filter(&edit.filter);
+            reloaded.set_scope(edit.scope);
+            reloaded.show_secrets = edit.show_secrets;
+            *edit = reloaded;
+        }
+        self.env_editors.remove(&tab_id);
+    }
+
     /// Opens the editor tab of the environment `name` on the rows of `keys`, for defining them
     /// from a request: a key the environment already has is shown as it is, a missing one gets a
     /// new row (in `.local.env` when its name looks like a secret). The view scrolls to the first

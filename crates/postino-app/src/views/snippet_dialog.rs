@@ -17,9 +17,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use postino_core::ResolvedRequest;
+use postino_core::{CollectionSettings, ResolvedRequest};
 use postino_format::snippet::{SnippetLanguage, render_snippet};
-use postino_runner::{Preview, preview};
+use postino_runner::{Preview, preview_with_collections};
 
 use crate::theme::PaletteExt;
 use crate::theme::metrics::RADIUS_MD;
@@ -115,10 +115,21 @@ impl AppView {
     fn snippet_preview(&self) -> Option<Preview> {
         let tab = self.state.tabs.active()?;
         let environment = self.active_environment();
+        let collections: Vec<CollectionSettings> = self
+            .state
+            .collection_chain(&tab.id)
+            .into_iter()
+            .map(|(_, settings)| settings)
+            .collect();
         let request = self
             .oauth_config(&tab.id)
-            .with_snippet_token(tab.request()?, &environment.name);
-        Some(preview(&request, &environment, &self.state.session_env))
+            .with_snippet_token_with_collections(tab.request()?, &collections, &environment.name);
+        Some(preview_with_collections(
+            &request,
+            &collections,
+            &environment,
+            &self.state.session_env,
+        ))
     }
 
     /// Copies the snippet of `resolved` in the language shown, and lets the Copy button say

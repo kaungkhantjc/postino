@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use postino_core::{ConsoleLevel, ConsoleLine, KeyValue, ScriptStage, TestResult};
 use serde::{Deserialize, Serialize};
 
-use crate::types::{EnvChange, ScriptRequest, ScriptResponse};
+use crate::types::{EnvChange, EnvScope, ScriptRequest, ScriptResponse};
 
 /// The embedded prelude that builds `req`, `res`, `vars`, `env`, `test`, `expect` and `console`
 /// on top of a plain data global (`__input`) and the `util` bindings. See `src/prelude.js`.
@@ -98,12 +98,41 @@ pub(crate) struct WireInput {
     pub(crate) response: Option<WireResponse>,
 }
 
+/// The wire form of an [`EnvScope`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WireEnvScope {
+    #[default]
+    Session,
+    Local,
+    Env,
+}
+
+impl From<WireEnvScope> for EnvScope {
+    fn from(scope: WireEnvScope) -> Self {
+        match scope {
+            WireEnvScope::Session => EnvScope::Session,
+            WireEnvScope::Local => EnvScope::Local,
+            WireEnvScope::Env => EnvScope::Env,
+        }
+    }
+}
+
 /// The wire form of an [`EnvChange`], tagged by `type` (`"set"` or `"unset"`).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum WireEnvChange {
-    Set { key: String, value: String },
-    Unset { key: String },
+    Set {
+        key: String,
+        value: String,
+        #[serde(default)]
+        scope: WireEnvScope,
+    },
+    Unset {
+        key: String,
+        #[serde(default)]
+        scope: WireEnvScope,
+    },
 }
 
 /// The wire form of a [`TestResult`].
@@ -164,8 +193,15 @@ pub(crate) fn from_wire_env_changes(changes: Vec<WireEnvChange>) -> Vec<EnvChang
     changes
         .into_iter()
         .map(|change| match change {
-            WireEnvChange::Set { key, value } => EnvChange::Set { key, value },
-            WireEnvChange::Unset { key } => EnvChange::Unset { key },
+            WireEnvChange::Set { key, value, scope } => EnvChange::Set {
+                key,
+                value,
+                scope: scope.into(),
+            },
+            WireEnvChange::Unset { key, scope } => EnvChange::Unset {
+                key,
+                scope: scope.into(),
+            },
         })
         .collect()
 }

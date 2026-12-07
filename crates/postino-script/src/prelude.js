@@ -235,18 +235,33 @@
 
     var envEntries = toEntries(input.env);
     var envChanges = [];
+
+    function parseEnvScope(scope) {
+        if (scope === undefined) {
+            return "session";
+        }
+        if (scope === "session" || scope === "local" || scope === "env") {
+            return scope;
+        }
+        throw new Error(
+            "invalid env scope " + JSON.stringify(scope) + ': expected "session", "local" or "env"'
+        );
+    }
+
     globalThis.env = {
         get: function (name) {
             return entriesGet(envEntries, name);
         },
-        set: function (name, value) {
+        set: function (name, value, scope) {
+            var resolvedScope = parseEnvScope(scope);
             var text = String(value);
             entriesSet(envEntries, name, text);
-            envChanges.push({ type: "set", key: name, value: text });
+            envChanges.push({ type: "set", key: name, value: text, scope: resolvedScope });
         },
-        unset: function (name) {
+        unset: function (name, scope) {
+            var resolvedScope = parseEnvScope(scope);
             entriesRemove(envEntries, name);
-            envChanges.push({ type: "unset", key: name });
+            envChanges.push({ type: "unset", key: name, scope: resolvedScope });
         },
     };
 

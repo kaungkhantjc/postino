@@ -28,6 +28,8 @@ const MAX_VALUE_CHARS: usize = 200;
 pub enum Origin {
     /// The active environment, by name.
     Environment(String),
+    /// An enclosing collection's `.collection.postino`.
+    Collection,
     /// A runtime override set by a script (`env.set`), kept for the app session.
     Session,
 }
@@ -58,6 +60,7 @@ impl VariableState {
 pub struct VariableContext {
     environment: Option<String>,
     environment_vars: Vec<KeyValue>,
+    collection_vars: Vec<KeyValue>,
     session_vars: Vec<KeyValue>,
     script_names: HashSet<String>,
 }
@@ -79,9 +82,17 @@ impl VariableContext {
         Self {
             environment,
             environment_vars,
+            collection_vars: Vec::new(),
             session_vars: session_vars.to_vec(),
             script_names,
         }
+    }
+
+    /// Attaches merged collection variables (innermost wins) between session and environment.
+    #[must_use]
+    pub fn with_collection_vars(mut self, collection_vars: Vec<KeyValue>) -> Self {
+        self.collection_vars = collection_vars;
+        self
     }
 
     /// Whether an environment is selected. Without one only the session overrides and the names
@@ -95,7 +106,12 @@ impl VariableContext {
     /// the active environment.
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.script_names.iter().cloned().collect();
-        for entry in self.session_vars.iter().chain(&self.environment_vars) {
+        for entry in self
+            .session_vars
+            .iter()
+            .chain(&self.collection_vars)
+            .chain(&self.environment_vars)
+        {
             if entry.enabled && !entry.key.is_empty() {
                 names.push(entry.key.clone());
             }
@@ -125,6 +141,12 @@ impl VariableContext {
                 origin: Origin::Session,
             };
         }
+        if let Some(value) = lookup(&self.collection_vars, name) {
+            return VariableState::Resolved {
+                value: self.expanded(name, value),
+                origin: Origin::Collection,
+            };
+        }
         match (&self.environment, lookup(&self.environment_vars, name)) {
             (Some(environment), Some(value)) => VariableState::Resolved {
                 value: self.expanded(name, value),
@@ -134,8 +156,8 @@ impl VariableContext {
         }
     }
 
-    /// `value`, the environment value of `name`, with the variables it refers to replaced as the
-    /// runner replaces them (#301), so the tooltip shows what is sent.
+    /// `value`, the collection or environment value of `name`, with the variables it refers to
+    /// replaced as the runner replaces them (#301), so the tooltip shows what is sent.
     fn expanded(&self, name: &str, value: &str) -> String {
         if !value.contains("{{") {
             return value.to_string();
@@ -143,6 +165,7 @@ impl VariableContext {
         let scope = VarScope {
             request_vars: &[],
             session_env: &self.session_vars,
+            collection_vars: &self.collection_vars,
             environment: &self.environment_vars,
         };
         interpolate(&format!("{{{{{name}}}}}"), &scope).text

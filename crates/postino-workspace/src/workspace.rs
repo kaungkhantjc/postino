@@ -4,14 +4,14 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use postino_core::{Environment, KeyValue, Request};
+use postino_core::{Auth, CollectionSettings, Environment, KeyValue, Request};
 
 use crate::error::WorkspaceError;
 use crate::ids::{id_to_path, path_to_id, validate_relative_path};
 use crate::sanitize::sanitize_file_name;
 use crate::scan::scan_workspace;
 use crate::tree::Node;
-use crate::{ENVIRONMENTS_FOLDER, MAX_WORKSPACE_ENTRIES, REQUEST_EXTENSION};
+use crate::{COLLECTION_FILE, ENVIRONMENTS_FOLDER, MAX_WORKSPACE_ENTRIES, REQUEST_EXTENSION};
 
 /// A Postino workspace: a folder on disk holding `.postino` request files, subfolders acting as
 /// collections, and an optional top-level `environments/` folder.
@@ -95,6 +95,82 @@ impl Workspace {
         }
         atomic_write(&path, &postino_format::serialize(request))?;
         self.rescan()
+    }
+
+    /// Loads the collection settings stored in `<folder_id>/.collection.postino`.
+    ///
+    /// Returns [`CollectionSettings::default`] when the folder exists and has no
+    /// `.collection.postino` file. Rejects the workspace root (`""`) and invalid ids with
+    /// [`WorkspaceError::InvalidId`], and missing folders with [`WorkspaceError::NotFound`].
+    pub fn load_collection(&self, folder_id: &str) -> Result<CollectionSettings, WorkspaceError> {
+        let dir = id_to_path(&self.root, folder_id)?;
+        if !dir.is_dir() {
+            return Err(WorkspaceError::NotFound(folder_id.to_string()));
+        }
+        let path = dir.join(COLLECTION_FILE);
+        if !path.is_file() {
+            return Ok(CollectionSettings::default());
+        }
+        let text =
+            fs::read_to_string(&path).map_err(|source| WorkspaceError::Io { path, source })?;
+        Ok(postino_format::collection::parse(&text)?)
+    }
+
+    /// Saves `settings` to `<folder_id>/.collection.postino` atomically.
+    ///
+    /// When `settings.is_empty()` is `true`, removes `.collection.postino` if present instead of
+    /// leaving an empty file behind. Rejects the workspace root (`""`) and invalid ids with
+    /// [`WorkspaceError::InvalidId`], and missing folders with [`WorkspaceError::NotFound`].
+    pub fn save_collection(
+        &mut self,
+        folder_id: &str,
+        settings: &CollectionSettings,
+    ) -> Result<(), WorkspaceError> {
+        let dir = id_to_path(&self.root, folder_id)?;
+        if !dir.is_dir() {
+            return Err(WorkspaceError::NotFound(folder_id.to_string()));
+        }
+        let path = dir.join(COLLECTION_FILE);
+        if settings.is_empty() {
+            if let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(WorkspaceError::Io {
+                    path,
+                    source: error,
+                });
+            }
+        } else {
+            atomic_write(&path, &postino_format::collection::serialize(settings))?;
+        }
+        self.rescan()
+    }
+
+    /// Returns the collection settings of every ancestor subfolder of `request_id` that has a
+    /// `.collection.postino` file, ordered from outermost to innermost (excluding workspace root).
+    pub fn collection_chain(
+        &self,
+        request_id: &str,
+    ) -> Result<Vec<(String, CollectionSettings)>, WorkspaceError> {
+        validate_relative_path(request_id)?;
+        let parts: Vec<&str> = request_id.split('/').collect();
+        if parts.len() <= 1 {
+            return Ok(Vec::new());
+        }
+        let mut chain = Vec::new();
+        let mut folder_id = String::new();
+        for segment in &parts[..parts.len() - 1] {
+            if !folder_id.is_empty() {
+                folder_id.push('/');
+            }
+            folder_id.push_str(segment);
+            let dir = self.root.join(&folder_id);
+            if dir.join(COLLECTION_FILE).is_file() {
+                let settings = self.load_collection(&folder_id)?;
+                chain.push((folder_id.clone(), settings));
+            }
+        }
+        Ok(chain)
     }
 
     /// Creates a new, blank request named `name` inside the folder `parent_id` (or at the
@@ -416,6 +492,7 @@ impl Workspace {
 fn new_request() -> Request {
     Request {
         url: "https://example.com".to_string(),
+        auth: Auth::Inherit,
         ..Request::default()
     }
 }

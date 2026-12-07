@@ -8,6 +8,7 @@
 
 mod auth;
 mod body;
+mod collection;
 mod environment;
 pub mod functions;
 mod interpolate;
@@ -20,6 +21,7 @@ mod response;
 
 pub use auth::{ApiKeyLocation, Auth};
 pub use body::{Body, MultipartValue, multipart_value};
+pub use collection::CollectionSettings;
 pub use environment::Environment;
 pub use functions::{Arg, FunctionError};
 pub use interpolate::{

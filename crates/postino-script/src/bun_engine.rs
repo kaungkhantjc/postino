@@ -621,7 +621,7 @@ impl From<BunWireError> for ScriptError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::types::EnvChange;
+    use crate::types::{EnvChange, EnvScope};
     use postino_core::{ConsoleLevel, KeyValue};
     use pretty_assertions::assert_eq;
     use std::fs;
@@ -903,7 +903,8 @@ mod tests {
                 req.headers.set("X-Token", util.base64Encode("secret"));
                 req.body = util.urlEncode("a b");
                 env.set("LAST_ID", util.uuid());
-                env.unset("BASE");
+                env.set("TOKEN", "tok", "local");
+                env.unset("BASE", "env");
                 test("base64 roundtrip", () => {
                     expect(util.base64Decode(req.headers.get("x-token"))).toBe("secret");
                 });
@@ -915,14 +916,37 @@ mod tests {
         assert_eq!(pre.request.url, "https://api.test/items");
         assert_eq!(pre.request.body, "a%20b");
         assert!(pre.tests[0].passed);
-        assert_eq!(pre.env_changes.len(), 2);
-        assert!(matches!(pre.env_changes[0], EnvChange::Set { ref key, .. } if key == "LAST_ID"));
+        assert_eq!(pre.env_changes.len(), 3);
+        assert!(matches!(
+            pre.env_changes[0],
+            EnvChange::Set {
+                ref key,
+                scope: EnvScope::Session,
+                ..
+            } if key == "LAST_ID"
+        ));
         assert_eq!(
             pre.env_changes[1],
-            EnvChange::Unset {
-                key: "BASE".to_string()
+            EnvChange::Set {
+                key: "TOKEN".to_string(),
+                value: "tok".to_string(),
+                scope: EnvScope::Local,
             }
         );
+        assert_eq!(
+            pre.env_changes[2],
+            EnvChange::Unset {
+                key: "BASE".to_string(),
+                scope: EnvScope::Env,
+            }
+        );
+
+        // Invalid env scope throws in Bun too.
+        let scope_err = engine
+            .run_pre(r#"env.set("x", "1", "invalid");"#, pre_ctx())
+            .unwrap_err();
+        assert!(matches!(scope_err, ScriptError::Runtime { ref message, .. }
+                if message.contains(r#"invalid env scope "invalid""#)));
 
         // Uncaught runtime error in pre aborts with Err.
         let pre_err = engine

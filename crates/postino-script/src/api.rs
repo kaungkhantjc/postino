@@ -266,14 +266,15 @@ const ENV_MEMBERS: &[ApiEntry] = &[
     ),
     ApiEntry::function(
         "set",
-        "set(name, value)",
-        "Overrides an environment variable for the rest of the app session, never written to the \
-         .env file.",
+        "set(name, value, scope?)",
+        "Overrides an environment variable. Optional scope is \"session\" (default, in memory), \
+         \"local\" (.local.env) or \"env\" (.env).",
     ),
     ApiEntry::function(
         "unset",
-        "unset(name)",
-        "Removes an environment variable for the rest of the app session.",
+        "unset(name, scope?)",
+        "Removes an environment variable. Optional scope is \"session\" (default, in memory), \
+         \"local\" (.local.env) or \"env\" (.env).",
     ),
 ];
 
@@ -437,7 +438,8 @@ pub static GLOBALS: &[ApiEntry] = &[
     ),
     ApiEntry::object(
         "env",
-        "Session overrides of the active environment, kept until the app is closed.",
+        "Active environment variables and session overrides, with optional persistence to \
+         .local.env or .env.",
         ENV_MEMBERS,
     ),
     ApiEntry::function(
@@ -578,6 +580,19 @@ mod tests {
                 .member("set")
                 .unwrap()
                 .takes_no_arguments()
+        );
+    }
+
+    #[test]
+    fn env_set_and_unset_document_optional_scope() {
+        let env = global("env", false).unwrap();
+        assert_eq!(
+            env.member("set").unwrap().signature,
+            Some("set(name, value, scope?)")
+        );
+        assert_eq!(
+            env.member("unset").unwrap().signature,
+            Some("unset(name, scope?)")
         );
     }
 

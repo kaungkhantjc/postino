@@ -6,6 +6,7 @@
 //! `Result` (see [`RunResult::failed_stage`]).
 #![warn(missing_docs)]
 
+mod inherit;
 mod preview;
 mod resolve;
 mod result;
@@ -16,7 +17,8 @@ mod session_env;
 pub use postino_http::{Client, HttpError, InvalidCertificates, SendOptions};
 pub use postino_script::ScriptEngine;
 pub use preview::{
-    Preview, UnknownVariable, UsedVariable, VariableLocation, preview, used_variables,
+    Preview, UnknownVariable, UsedVariable, VariableLocation, preview, preview_with_collections,
+    used_variables, used_variables_with_collections,
 };
 pub use result::{FailedStage, RunResult};
 pub use runner::{OAuthConfig, Runner, SNIPPET_TOKEN_PLACEHOLDER};

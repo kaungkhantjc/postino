@@ -1176,6 +1176,7 @@ mod tests {
             finished_at: SystemTime::UNIX_EPOCH,
             oauth: None,
             oauth_more: Vec::new(),
+            persisted_env_changes: Vec::new(),
         }
     }
 

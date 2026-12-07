@@ -248,6 +248,8 @@ pub struct AppView {
     /// The `gpui` entities behind every open environment editor tab, keyed by tab id, created
     /// when the tab is first shown. See `views/env_editor.rs`.
     pub(crate) env_editors: HashMap<String, crate::views::env_editor::EnvEditorEntities>,
+    /// Live `gpui` entities for the active Collection Settings tab (`views/collection_editor.rs`).
+    pub(crate) collection_editor: crate::views::collection_editor::CollectionEditorEntities,
     /// The Environments panel's inline "new environment" name input, `Some` while it is shown.
     pub(crate) new_env_input: Option<Entity<InputState>>,
     /// The Load tests panel's target tree (`views/load_panel.rs`), rebuilt by
@@ -462,6 +464,7 @@ impl AppView {
             branch_menu,
             branch_menu_context,
             env_editors: HashMap::new(),
+            collection_editor: crate::views::collection_editor::CollectionEditorEntities::default(),
             new_env_input: None,
             load_targets: state::load_panel::TargetTree::default(),
             load_target_menus,
@@ -1067,6 +1070,10 @@ impl AppView {
             self.save_env_tab(index, cx);
             return;
         }
+        if tab.collection().is_some() {
+            self.save_collection_tab(index, cx);
+            return;
+        }
         let id = tab.id.clone();
         let Some(request) = tab.request().cloned() else {
             return;
@@ -1161,6 +1168,8 @@ impl AppView {
             Ok(new_id) => {
                 log::debug!("renamed {id} to {new_id}");
                 self.state.tabs.rename_prefix(&id, &new_id);
+                self.state.rename_cached_collections(&id, &new_id);
+                self.collection_editor.invalidate();
                 self.move_tab_responses(&id, &new_id);
                 self.workspace_error = None;
                 self.refresh_tree_with(cx, |expansion| {
@@ -1210,6 +1219,7 @@ impl AppView {
             .map(|item| item.id.to_string());
         for (id, new_id) in &moved {
             self.state.tabs.rename_prefix(id, new_id);
+            self.state.rename_cached_collections(id, new_id);
             self.move_tab_responses(id, new_id);
             self.sidebar_selection.follow_move(id, new_id);
             selected = selected.map(|selected| state::tree_drop::moved_id(&selected, id, new_id));
@@ -1217,6 +1227,9 @@ impl AppView {
                 .last_selected_request
                 .take()
                 .map(|request| state::tree_drop::moved_id(&request, id, new_id));
+        }
+        if !moved.is_empty() {
+            self.collection_editor.invalidate();
         }
         self.workspace_error = (!errors.is_empty()).then(|| errors.join("\n"));
         self.refresh_tree_with(cx, |expansion| {
@@ -1273,6 +1286,8 @@ impl AppView {
             Ok(()) => {
                 log::debug!("deleted {id}");
                 self.state.tabs.close_prefix(&id);
+                self.state.remove_cached_collections(&id);
+                self.collection_editor.invalidate();
                 self.forget_closed_tab_responses();
                 self.workspace_error = None;
                 self.refresh_tree(cx);
@@ -1811,6 +1826,11 @@ impl AppView {
             .tabs
             .active()
             .is_some_and(|tab| tab.environment().is_some());
+        let is_collection = self
+            .state
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.collection().is_some());
         let is_diff = self
             .state
             .tabs
@@ -1834,6 +1854,8 @@ impl AppView {
             self.render_load_test_tab(window, cx)
         } else if is_environment {
             self.render_env_tab(window, cx)
+        } else if is_collection {
+            self.render_collection_tab(window, cx)
         } else if is_diff {
             self.render_diff_tab(window, cx)
         } else if is_log {
@@ -1900,6 +1922,9 @@ impl AppView {
             };
             let full_id = match &tab.kind {
                 state::TabKind::Environment(edit) => state::env_edit::status_path(&edit.name),
+                state::TabKind::Collection(edit) => {
+                    state::collection_edit::status_path(&edit.folder_id)
+                }
                 state::TabKind::Welcome(_) => t!("welcome.tab").into_owned(),
                 state::TabKind::Diff(diff) => diff.path.clone(),
                 state::TabKind::Log(_) => t!("git_log.tab").into_owned(),
@@ -1915,6 +1940,10 @@ impl AppView {
                 state::TabKind::Environment(edit) => {
                     DocumentTab::new(state::env_edit::tab_label(&edit.name))
                         .icon(gpui_kit::assets::IconName::Variable)
+                }
+                state::TabKind::Collection(edit) => {
+                    DocumentTab::new(state::collection_edit::tab_label(&edit.folder_id))
+                        .icon(gpui_kit::assets::IconName::FolderCog)
                 }
                 state::TabKind::LoadTest(load_test) => {
                     DocumentTab::new(crate::views::load_test::tab_label(load_test))

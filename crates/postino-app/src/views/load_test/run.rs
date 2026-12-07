@@ -88,8 +88,14 @@ impl AppView {
                 let request = workspace
                     .load_request(id)
                     .map_err(|error| LoadTestFailure::Load(error.to_string()))?;
+                let collections: Vec<postino_core::CollectionSettings> = workspace
+                    .collection_chain(id)
+                    .map_err(|error| LoadTestFailure::Load(error.to_string()))?
+                    .into_iter()
+                    .map(|(_, settings)| settings)
+                    .collect();
                 let label = crate::state::format::tab_label(id).to_string();
-                Ok(LoadTarget::new(label, request))
+                Ok(LoadTarget::new(label, request).with_collections(collections))
             })
             .collect()
     }

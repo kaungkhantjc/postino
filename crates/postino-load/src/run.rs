@@ -256,12 +256,12 @@ fn run_supervisor(
 
     // The OAuth tokens the targets need, once, before any virtual user starts: from then on every
     // send finds them stored, and renews them only when they expire.
-    let requests: Vec<&postino_core::Request> = config
+    let requests: Vec<(&postino_core::Request, &[postino_core::CollectionSettings])> = config
         .targets
         .iter()
-        .map(|target| &target.request)
+        .map(|target| (&target.request, target.collections.as_slice()))
         .collect();
-    let prepared = runner.prepare_oauth(&requests, environment, &session_env);
+    let prepared = runner.prepare_oauth_with_collections(&requests, environment, &session_env);
     if !prepared.is_empty() {
         let failed = prepared.iter().filter(|run| run.result.is_err()).count();
         log::info!(
@@ -354,8 +354,19 @@ fn run_virtual_user(
 
             let started = Instant::now();
             let result = match &client {
-                Some(client) => runner.run_with(&target.request, environment, session_env, client),
-                None => runner.run(&target.request, environment, session_env),
+                Some(client) => runner.run_with_client_and_collections(
+                    &target.request,
+                    &target.collections,
+                    environment,
+                    session_env,
+                    client,
+                ),
+                None => runner.run_with_collections(
+                    &target.request,
+                    &target.collections,
+                    environment,
+                    session_env,
+                ),
             };
             let latency = response_latency(&result, started.elapsed());
             let elapsed = shared.start.elapsed();

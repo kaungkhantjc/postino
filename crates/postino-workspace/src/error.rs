@@ -37,6 +37,10 @@ pub enum WorkspaceError {
     #[error("environment {0:?} not found")]
     EnvironmentNotFound(String),
 
+    /// An environment variable key or value cannot be serialized safely into a `.env` file.
+    #[error("invalid environment variable: {0}")]
+    InvalidEnvEntry(String),
+
     /// The content of a `.postino` file could not be parsed.
     #[error(transparent)]
     Parse(#[from] postino_format::ParseError),

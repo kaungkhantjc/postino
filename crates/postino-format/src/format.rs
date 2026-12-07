@@ -7,7 +7,7 @@
 use postino_core::{ApiKeyLocation, Auth, Body, KeyValue, Method, Request};
 
 /// The section marker prefix.
-const SECTION_PREFIX: &str = "::: ";
+pub(crate) const SECTION_PREFIX: &str = "::: ";
 
 /// An error found while parsing a `.postino` file, with the 1-based line number where it was
 /// found and what went wrong.
@@ -57,8 +57,9 @@ pub enum ParseErrorKind {
     /// `::: auth` was written without a type.
     #[error("missing auth type, expected \"::: auth <type>\"")]
     MissingAuthType,
-    /// `::: auth <type>` uses a type that is not `basic`, `bearer` or `apikey`.
-    #[error("unknown auth type {0:?}, expected basic, bearer or apikey")]
+    /// `::: auth <type>` uses a type that is not `basic`, `bearer`, `apikey`, `oauth2`, `inherit`
+    /// or `none`.
+    #[error("unknown auth type {0:?}, expected basic, bearer, apikey, oauth2, inherit or none")]
     UnknownAuthType(String),
     /// A line of the `auth` section is not `field = value`.
     #[error("invalid auth line {0:?}, expected \"field = value\"")]
@@ -186,7 +187,7 @@ pub fn parse(text: &str) -> Result<Request, ParseError> {
 }
 
 /// Advances `index` past every line that is blank (empty or whitespace only), up to `lines.len()`.
-fn skip_blank(lines: &[&str], mut index: usize) -> usize {
+pub(crate) fn skip_blank(lines: &[&str], mut index: usize) -> usize {
     while index < lines.len() && lines[index].trim().is_empty() {
         index += 1;
     }
@@ -194,7 +195,7 @@ fn skip_blank(lines: &[&str], mut index: usize) -> usize {
 }
 
 /// Drops trailing blank lines from a captured section content slice.
-fn trim_trailing_blank<'a>(lines: &'a [&'a str]) -> &'a [&'a str] {
+pub(crate) fn trim_trailing_blank<'a>(lines: &'a [&'a str]) -> &'a [&'a str] {
     let mut end = lines.len();
     while end > 0 && lines[end - 1].trim().is_empty() {
         end -= 1;
@@ -231,7 +232,7 @@ fn parse_request_line(line: &str, line_number: usize) -> Result<(Method, String)
 }
 
 /// Parses a single header block line: an active `Name: value`, or a disabled `# Name: value`.
-fn parse_header_line(line: &str, line_number: usize) -> Result<KeyValue, ParseError> {
+pub(crate) fn parse_header_line(line: &str, line_number: usize) -> Result<KeyValue, ParseError> {
     let unescaped = unescape_line(line);
     let (enabled, content) = match unescaped.strip_prefix('#') {
         Some(rest) => (false, rest.trim_start()),
@@ -252,7 +253,7 @@ fn parse_header_line(line: &str, line_number: usize) -> Result<KeyValue, ParseEr
 
 /// Splits the text after `::: ` into its section kind and trimmed argument, `"body json"` into
 /// `("body", "json")`, `"query"` into `("query", "")`.
-fn split_kind_argument(rest: &str) -> (&str, &str) {
+pub(crate) fn split_kind_argument(rest: &str) -> (&str, &str) {
     match rest.split_once(char::is_whitespace) {
         Some((kind, argument)) => (kind, argument.trim()),
         None => (rest, ""),
@@ -260,8 +261,12 @@ fn split_kind_argument(rest: &str) -> (&str, &str) {
 }
 
 /// Returns [`ParseErrorKind::UnexpectedArgument`] if `argument` is not empty. Used by sections
-/// that take no argument (`query`, `pre`, `post`, `docs`).
-fn require_no_argument(kind: &str, argument: &str, line: usize) -> Result<(), ParseError> {
+/// that take no argument (`query`, `vars`, `pre`, `post`, `docs`).
+pub(crate) fn require_no_argument(
+    kind: &str,
+    argument: &str,
+    line: usize,
+) -> Result<(), ParseError> {
     if argument.is_empty() {
         Ok(())
     } else {
@@ -300,7 +305,7 @@ fn parse_body_section(
 /// Each non-blank line is `field = value`, split on the first `=`, both sides trimmed. A line
 /// whose first non-space character is `#` is a comment. A field that is not written is empty,
 /// and `in` defaults to `header`.
-fn parse_auth_section(
+pub(crate) fn parse_auth_section(
     argument: &str,
     content: &[&str],
     marker_line: usize,
@@ -312,6 +317,7 @@ fn parse_auth_section(
                 kind: ParseErrorKind::MissingAuthType,
             });
         }
+        "none" | "inherit" => &[],
         "basic" => &["username", "password"],
         "bearer" => &["token"],
         "apikey" => &["name", "value", "in"],
@@ -370,6 +376,8 @@ fn parse_auth_section(
             .unwrap_or_default()
     };
     Ok(match argument {
+        "none" => Auth::None,
+        "inherit" => Auth::Inherit,
         "basic" => Auth::Basic {
             username: take("username"),
             password: take("password"),
@@ -395,7 +403,7 @@ fn parse_auth_section(
 
 /// Unescapes and joins raw section content lines back into a single multi-line string, used by
 /// `pre`, `post`, `docs` and the raw `body` types (`json`, `text`, `xml`).
-fn join_content(lines: &[&str]) -> String {
+pub(crate) fn join_content(lines: &[&str]) -> String {
     lines
         .iter()
         .map(|line| unescape_line(line))
@@ -403,11 +411,11 @@ fn join_content(lines: &[&str]) -> String {
         .join("\n")
 }
 
-/// Parses `key = value` lines into [`KeyValue`] entries, used by `query` and `body form`.
+/// Parses `key = value` lines into [`KeyValue`] entries, used by `query`, `vars` and `body form`.
 ///
 /// A `#` prefix (with optional following spaces) disables the entry. A line without `=` is a
 /// key with an empty value. Blank lines are ignored, they do not produce an entry.
-fn parse_key_value_lines(lines: &[&str]) -> Vec<KeyValue> {
+pub(crate) fn parse_key_value_lines(lines: &[&str]) -> Vec<KeyValue> {
     lines
         .iter()
         .filter(|line| !line.trim().is_empty())
@@ -445,7 +453,7 @@ fn unescape_line(line: &str) -> String {
 /// Adds one level of `::: ` escaping to a content line, so that writing it back out never makes
 /// it look like a section marker. A line that does not need escaping is returned unchanged. The
 /// inverse of [`unescape_line`].
-fn escape_line(line: &str) -> String {
+pub(crate) fn escape_line(line: &str) -> String {
     if starts_with_section_marker_ignoring_backslashes(line) {
         format!("\\{line}")
     } else {
@@ -513,33 +521,7 @@ pub(crate) fn build_sections(request: &Request) -> Vec<(String, Vec<String>)> {
         sections.push(("::: query".to_string(), content));
     }
 
-    let auth_section = match &request.auth {
-        Auth::None => None,
-        Auth::Basic { username, password } => Some((
-            "basic",
-            auth_lines(&[("username", username), ("password", password)]),
-        )),
-        Auth::Bearer { token } => Some(("bearer", auth_lines(&[("token", token)]))),
-        Auth::ApiKey {
-            name,
-            value,
-            location,
-        } => {
-            let location = match location {
-                ApiKeyLocation::Header => "header",
-                ApiKeyLocation::Query => "query",
-            };
-            Some((
-                "apikey",
-                auth_lines(&[("name", name), ("value", value), ("in", location)]),
-            ))
-        }
-        Auth::OAuth2 { profile, scope } => Some((
-            "oauth2",
-            auth_lines(&[("profile", profile), ("scope", scope)]),
-        )),
-    };
-    if let Some((type_name, content)) = auth_section {
+    if let Some((type_name, content)) = build_auth_section(&request.auth, false) {
         sections.push((format!("::: auth {type_name}"), content));
     }
 
@@ -574,8 +556,49 @@ pub(crate) fn build_sections(request: &Request) -> Vec<(String, Vec<String>)> {
     sections
 }
 
+/// Formats an [`Auth`] value into its `(type_name, lines)` pair.
+///
+/// When `omit_inherit` is `false` (for `.postino` request files), [`Auth::None`] is omitted and
+/// [`Auth::Inherit`] is written as `::: auth inherit`. When `omit_inherit` is `true` (for
+/// `.collection.postino` files), [`Auth::Inherit`] is omitted and [`Auth::None`] is written as
+/// `::: auth none`.
+pub(crate) fn build_auth_section(
+    auth: &Auth,
+    omit_inherit: bool,
+) -> Option<(&'static str, Vec<String>)> {
+    match auth {
+        Auth::None if !omit_inherit => None,
+        Auth::None => Some(("none", Vec::new())),
+        Auth::Inherit if omit_inherit => None,
+        Auth::Inherit => Some(("inherit", Vec::new())),
+        Auth::Basic { username, password } => Some((
+            "basic",
+            auth_lines(&[("username", username), ("password", password)]),
+        )),
+        Auth::Bearer { token } => Some(("bearer", auth_lines(&[("token", token)]))),
+        Auth::ApiKey {
+            name,
+            value,
+            location,
+        } => {
+            let location = match location {
+                ApiKeyLocation::Header => "header",
+                ApiKeyLocation::Query => "query",
+            };
+            Some((
+                "apikey",
+                auth_lines(&[("name", name), ("value", value), ("in", location)]),
+            ))
+        }
+        Auth::OAuth2 { profile, scope } => Some((
+            "oauth2",
+            auth_lines(&[("profile", profile), ("scope", scope)]),
+        )),
+    }
+}
+
 /// Splits a raw multi-line section value (a script or a body's text) back into its lines.
-fn split_raw(text: &str) -> Vec<String> {
+pub(crate) fn split_raw(text: &str) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -599,7 +622,7 @@ pub(crate) fn format_query_or_form_line(entry: &KeyValue) -> String {
 }
 
 /// Writes a header line (`Name: value`, or `# Name: value` when disabled) to `out`.
-fn write_header_line(out: &mut String, entry: &KeyValue) {
+pub(crate) fn write_header_line(out: &mut String, entry: &KeyValue) {
     if !entry.enabled {
         out.push_str("# ");
     }
@@ -1097,6 +1120,28 @@ env.set(\"userId\", res.json().id);\n";
         assert_eq!(
             error("GET https://a.test\n\n::: auth bearer\n\n::: auth basic\n").kind,
             ParseErrorKind::DuplicatedSection("auth".to_string())
+        );
+    }
+
+    #[test]
+    fn auth_inherit_round_trips_while_absent_auth_stays_none() {
+        let bare = parse("GET https://example.com\n").expect("valid bare request");
+        assert_eq!(bare.auth, Auth::None);
+        assert_eq!(serialize(&bare), "GET https://example.com\n");
+
+        let inherited_text = "GET https://example.com\n\n::: auth inherit\n";
+        let inherited = parse(inherited_text).expect("valid inherited auth");
+        assert_eq!(inherited.auth, Auth::Inherit);
+        assert_eq!(serialize(&inherited), inherited_text);
+
+        let err = parse("GET https://example.com\n\n::: auth inherit\ntoken = x\n")
+            .expect_err("inherit auth takes no fields");
+        assert_eq!(
+            err.kind,
+            ParseErrorKind::UnknownAuthField {
+                auth: "inherit".to_string(),
+                field: "token".to_string(),
+            }
         );
     }
 

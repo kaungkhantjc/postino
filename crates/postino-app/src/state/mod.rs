@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod auth_edit;
+pub mod collection_edit;
 pub mod completion;
 pub mod config;
 pub mod console;
@@ -63,15 +64,15 @@ pub mod workspace_log;
 
 pub use tabs::{CloseScope, TabKind, TabsState};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use postino_core::Environment;
+use postino_core::{CollectionSettings, Environment, KeyValue};
 use postino_runner::{ScriptEngine, SessionEnv};
 use postino_script::ScriptRuntime;
-use postino_workspace::Workspace;
+use postino_workspace::{Node, Workspace};
 
 use settings::Settings;
 
@@ -121,6 +122,13 @@ pub struct AppState {
     /// requests and load tests; dropped immediately when the workspace, runtime, or timeout changes
     /// or when the app exits.
     pub(crate) script_engine_cache: Option<(ScriptEngineKey, Arc<dyn ScriptEngine>)>,
+    /// Cached `.collection.postino` settings per folder id (only non-empty entries stored).
+    /// Loaded when a workspace opens and updated on save/rename/move/delete; never read from disk
+    /// during render.
+    pub(crate) collections: HashMap<String, CollectionSettings>,
+    /// Monotonic counter bumped whenever `collections` changes, used as a cheap cache key for
+    /// `SendPreviewCache`.
+    pub(crate) collections_generation: u64,
 }
 
 impl AppState {
@@ -143,7 +151,98 @@ impl AppState {
         self.session_env = SessionEnv::new();
         self.env_colors = env_color::EnvColors::default();
         self.reload_oauth_profiles();
+        self.reload_collections();
         self.refresh_script_engine();
+    }
+
+    /// Loads every subfolder's `.collection.postino` into the in-memory cache. Called when a
+    /// workspace opens; never called during render.
+    pub fn reload_collections(&mut self) {
+        let mut loaded = HashMap::new();
+        if let Some(workspace) = self.workspace.as_ref() {
+            collect_folder_settings(workspace, workspace.tree(), &mut loaded);
+        }
+        self.collections = loaded;
+        self.collections_generation = self.collections_generation.wrapping_add(1);
+    }
+
+    /// Updates the cached settings for `folder_id` after saving `.collection.postino`.
+    pub fn update_cached_collection(&mut self, folder_id: &str, settings: CollectionSettings) {
+        if settings.is_empty() {
+            self.collections.remove(folder_id);
+        } else {
+            self.collections.insert(folder_id.to_string(), settings);
+        }
+        self.collections_generation = self.collections_generation.wrapping_add(1);
+    }
+
+    /// Updates cached collection keys after a folder is renamed or moved.
+    pub fn rename_cached_collections(&mut self, old_prefix: &str, new_prefix: &str) {
+        let mut changed = false;
+        let old_entries: Vec<(String, CollectionSettings)> = self.collections.drain().collect();
+        for (id, settings) in old_entries {
+            if let Some(rest) = id
+                .strip_prefix(old_prefix)
+                .filter(|r| r.is_empty() || r.starts_with('/'))
+            {
+                self.collections
+                    .insert(format!("{new_prefix}{rest}"), settings);
+                changed = true;
+            } else {
+                self.collections.insert(id, settings);
+            }
+        }
+        if changed {
+            self.collections_generation = self.collections_generation.wrapping_add(1);
+        }
+    }
+
+    /// Drops cached collection entries under `prefix` after a folder is deleted.
+    pub fn remove_cached_collections(&mut self, prefix: &str) {
+        let before = self.collections.len();
+        self.collections.retain(|id, _| {
+            !id.strip_prefix(prefix)
+                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        });
+        if self.collections.len() != before {
+            self.collections_generation = self.collections_generation.wrapping_add(1);
+        }
+    }
+
+    /// Returns the ordered `(folder_id, CollectionSettings)` ancestor chain for `id` (a request
+    /// id or folder id), from outermost to innermost, excluding workspace root and `id` itself.
+    /// Pure in-memory lookup, safe to call during render.
+    pub fn collection_chain(&self, id: &str) -> Vec<(String, CollectionSettings)> {
+        let parts: Vec<&str> = id.split('/').collect();
+        if parts.len() <= 1 {
+            return Vec::new();
+        }
+        let mut chain = Vec::new();
+        let mut folder_id = String::new();
+        for segment in &parts[..parts.len() - 1] {
+            if !folder_id.is_empty() {
+                folder_id.push('/');
+            }
+            folder_id.push_str(segment);
+            if let Some(settings) = self.collections.get(&folder_id) {
+                chain.push((folder_id.clone(), settings.clone()));
+            }
+        }
+        chain
+    }
+
+    /// Merges enabled collection variables for `id` outermost-to-innermost (innermost wins).
+    pub fn collection_vars_for(&self, id: &str) -> Vec<KeyValue> {
+        let mut merged: Vec<KeyValue> = Vec::new();
+        for (_, settings) in self.collection_chain(id) {
+            for entry in settings.vars.into_iter().filter(|entry| entry.enabled) {
+                match merged.iter_mut().find(|existing| existing.key == entry.key) {
+                    Some(existing) => existing.value = entry.value,
+                    None => merged.push(entry),
+                }
+            }
+        }
+        merged
     }
 
     fn script_engine_key(&self) -> ScriptEngineKey {
@@ -253,6 +352,28 @@ impl AppState {
             };
         self.environment = Arc::new(environment);
         self.environment_local_names = Arc::new(local_names);
+    }
+}
+
+/// Walks `nodes` recursively, loading every subfolder's `.collection.postino` into `out`.
+fn collect_folder_settings(
+    workspace: &Workspace,
+    nodes: &[Node],
+    out: &mut HashMap<String, CollectionSettings>,
+) {
+    for node in nodes {
+        if let Node::Folder(folder) = node {
+            match workspace.load_collection(&folder.id) {
+                Ok(settings) if !settings.is_empty() => {
+                    out.insert(folder.id.clone(), settings);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!("collection {}: {error}", folder.id);
+                }
+            }
+            collect_folder_settings(workspace, &folder.children, out);
+        }
     }
 }
 

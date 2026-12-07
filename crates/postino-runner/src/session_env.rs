@@ -48,8 +48,8 @@ impl SessionEnv {
     pub fn apply(&mut self, changes: &[EnvChange]) {
         for change in changes {
             match change {
-                EnvChange::Set { key, value } => self.set(key.clone(), value.clone()),
-                EnvChange::Unset { key } => self.unset(key),
+                EnvChange::Set { key, value, .. } => self.set(key.clone(), value.clone()),
+                EnvChange::Unset { key, .. } => self.unset(key),
             }
         }
     }
@@ -59,11 +59,28 @@ impl SessionEnv {
     /// (the active environment merged with any session overrides, see `docs/scripting.md`).
     #[must_use]
     pub fn merged_with(&self, environment: &Environment) -> Vec<KeyValue> {
+        self.merged_with_collections(environment, &[])
+    }
+
+    /// `environment`'s variables with `collection_vars` applied on top and then session overrides
+    /// on top of that (`session_env` > `collection_vars` > `environment`), in the shape a script's
+    /// `env.get` sees.
+    #[must_use]
+    pub fn merged_with_collections(
+        &self,
+        environment: &Environment,
+        collection_vars: &[KeyValue],
+    ) -> Vec<KeyValue> {
         let mut merged = environment.variables.clone();
-        for over in &self.overrides {
-            match merged.iter_mut().find(|entry| entry.key == over.key) {
-                Some(entry) => entry.value = over.value.clone(),
-                None => merged.push(over.clone()),
+        for layer in [collection_vars, &self.overrides] {
+            for over in layer.iter().filter(|entry| entry.enabled) {
+                match merged.iter_mut().find(|entry| entry.key == over.key) {
+                    Some(existing) => {
+                        existing.value.clone_from(&over.value);
+                        existing.enabled = true;
+                    }
+                    None => merged.push(over.clone()),
+                }
             }
         }
         merged
@@ -108,18 +125,23 @@ mod tests {
 
     #[test]
     fn apply_replays_a_batch_of_changes_in_order() {
+        use postino_script::EnvScope;
+
         let mut session = SessionEnv::new();
         session.apply(&[
             EnvChange::Set {
                 key: "a".to_string(),
                 value: "1".to_string(),
+                scope: EnvScope::Session,
             },
             EnvChange::Set {
                 key: "b".to_string(),
                 value: "2".to_string(),
+                scope: EnvScope::Local,
             },
             EnvChange::Unset {
                 key: "a".to_string(),
+                scope: EnvScope::Session,
             },
         ]);
         assert_eq!(session.as_slice(), &[KeyValue::new("b", "2")]);

@@ -444,11 +444,7 @@ mod tests {
     #[test]
     fn group_warnings_lists_unknown_variables_before_function_errors() {
         use postino_core::VarScope;
-        let scope = VarScope {
-            request_vars: &[],
-            session_env: &[],
-            environment: &[],
-        };
+        let scope = VarScope::default();
         let warnings = vec![
             TemplateWarning::UnknownVariable("token".to_string()),
             postino_core::interpolate("{{ noSuchFunction() }}", &scope).warnings[0].clone(),

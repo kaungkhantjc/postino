@@ -278,7 +278,7 @@ fn resolve_auth(
         interpolated.text
     };
     match auth {
-        Auth::None => None,
+        Auth::None | Auth::Inherit => None,
         Auth::Basic { username, password } => {
             if username.is_empty() && password.is_empty() {
                 return None;

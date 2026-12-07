@@ -173,6 +173,87 @@ impl Workspace {
         Ok(())
     }
 
+    /// Applies an ordered list of persisted `Set`/`Remove` updates to `environments/<name>.env`
+    /// and `environments/<name>.local.env`, preserving comments, blank lines, and the order of
+    /// untouched lines.
+    ///
+    /// Changes are validated before any file is touched and applied in exact order (so a `Set`
+    /// followed by a `Remove` on the same key leaves it removed). A missing file is created only
+    /// when at least one `Set` targets that layer; `Remove` on a missing file is a no-op.
+    pub fn apply_env_updates(
+        &self,
+        name: &str,
+        changes: &[EnvChange],
+    ) -> Result<(), WorkspaceError> {
+        validate_relative_path(name)?;
+        for change in changes {
+            match change {
+                EnvChange::Set { key, value, .. } => validate_env_entry(key, Some(value))?,
+                EnvChange::Remove { key, .. } => validate_env_entry(key, None)?,
+                EnvChange::Rename { from, to, .. } => {
+                    validate_env_entry(from, None)?;
+                    validate_env_entry(to, None)?;
+                }
+            }
+        }
+        let mut pending = Vec::new();
+        for layer in [EnvLayer::Base, EnvLayer::Local] {
+            let layer_changes: Vec<&EnvChange> = changes
+                .iter()
+                .filter(|change| change.layer() == layer)
+                .collect();
+            if layer_changes.is_empty() {
+                continue;
+            }
+            let path = self.env_path(name, layer);
+            let exists = path.is_file();
+            if !exists
+                && !layer_changes
+                    .iter()
+                    .any(|change| matches!(change, EnvChange::Set { .. }))
+            {
+                continue;
+            }
+            let existing = if exists {
+                fs::read_to_string(&path).map_err(|source| WorkspaceError::Io {
+                    path: path.clone(),
+                    source,
+                })?
+            } else {
+                String::new()
+            };
+            let mut lines =
+                env::parse_lines(&existing).map_err(|source| WorkspaceError::EnvParse {
+                    name: name.to_string(),
+                    source,
+                })?;
+            for change in &layer_changes {
+                match change {
+                    EnvChange::Set { key, value, .. } => env::set_variable(&mut lines, key, value),
+                    EnvChange::Remove { key, .. } => {
+                        env::remove_variable(&mut lines, key);
+                    }
+                    EnvChange::Rename { from, to, .. } => {
+                        env::rename_variable(&mut lines, from, to);
+                    }
+                }
+            }
+            pending.push((path, env::serialize_lines(&lines)));
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let dir = self.root().join(ENVIRONMENTS_FOLDER);
+        fs::create_dir_all(&dir).map_err(|source| WorkspaceError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        for (path, text) in pending {
+            atomic_write(&path, &text)?;
+        }
+        Ok(())
+    }
+
     /// Renames the environment `old` to `new`: both its files. Fails with
     /// [`WorkspaceError::AlreadyExists`] if `new` already has either file, and with
     /// [`WorkspaceError::InvalidId`] if `new` is not a plain file name.
@@ -303,5 +384,145 @@ fn apply_changes(lines: &mut Vec<EnvLine>, changes: &[&EnvChange]) {
         if let EnvChange::Set { key, value, .. } = change {
             env::set_variable(lines, key, value);
         }
+    }
+}
+
+/// Validates that `key` (and optional `value`) can be safely written as a single `KEY=value` line.
+fn validate_env_entry(key: &str, value: Option<&str>) -> Result<(), WorkspaceError> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || key != trimmed
+        || key.contains(['=', '\n', '\r'])
+        || key.starts_with('#')
+    {
+        return Err(WorkspaceError::InvalidEnvEntry(format!(
+            "invalid variable name {key:?}"
+        )));
+    }
+    if let Some(value) = value
+        && value.contains(['\n', '\r'])
+    {
+        return Err(WorkspaceError::InvalidEnvEntry(format!(
+            "value for {key:?} cannot contain line breaks"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn temp_workspace() -> (tempfile::TempDir, Workspace) {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path()).unwrap();
+        (dir, workspace)
+    }
+
+    #[test]
+    fn apply_env_updates_preserves_lines_and_creates_local_on_first_write() {
+        let (_dir, workspace) = temp_workspace();
+        let env_dir = workspace.root().join(ENVIRONMENTS_FOLDER);
+        fs::create_dir_all(&env_dir).unwrap();
+        let base_path = workspace.environment_path("dev", EnvLayer::Base);
+        fs::write(&base_path, "# Base config\n\nBASE=http://old\nKEEP=yes\n").unwrap();
+
+        workspace
+            .apply_env_updates(
+                "dev",
+                &[
+                    EnvChange::Set {
+                        layer: EnvLayer::Base,
+                        key: "BASE".to_string(),
+                        value: "http://new".to_string(),
+                    },
+                    EnvChange::Set {
+                        layer: EnvLayer::Local,
+                        key: "TOKEN".to_string(),
+                        value: "secret=123".to_string(),
+                    },
+                ],
+            )
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&base_path).unwrap(),
+            "# Base config\n\nBASE=http://new\nKEEP=yes\n"
+        );
+        let local_path = workspace.environment_path("dev", EnvLayer::Local);
+        assert_eq!(
+            fs::read_to_string(&local_path).unwrap(),
+            "TOKEN=secret=123\n"
+        );
+    }
+
+    #[test]
+    fn apply_env_updates_respects_call_order_and_skips_missing_file_on_remove() {
+        let (_dir, workspace) = temp_workspace();
+        workspace
+            .apply_env_updates(
+                "dev",
+                &[EnvChange::Remove {
+                    layer: EnvLayer::Local,
+                    key: "MISSING".to_string(),
+                }],
+            )
+            .unwrap();
+        assert!(!workspace.environment_path("dev", EnvLayer::Local).exists());
+
+        workspace
+            .apply_env_updates(
+                "dev",
+                &[
+                    EnvChange::Set {
+                        layer: EnvLayer::Local,
+                        key: "TEMP".to_string(),
+                        value: "1".to_string(),
+                    },
+                    EnvChange::Remove {
+                        layer: EnvLayer::Local,
+                        key: "TEMP".to_string(),
+                    },
+                ],
+            )
+            .unwrap();
+        let local_path = workspace.environment_path("dev", EnvLayer::Local);
+        assert_eq!(fs::read_to_string(&local_path).unwrap(), "");
+    }
+
+    #[test]
+    fn apply_env_updates_rejects_invalid_keys_and_multiline_values() {
+        let (_dir, workspace) = temp_workspace();
+        for bad_key in ["", "  ", "A=B", "#COMMENT", "A\nB", " LEADING"] {
+            let err = workspace
+                .apply_env_updates(
+                    "dev",
+                    &[EnvChange::Set {
+                        layer: EnvLayer::Local,
+                        key: bad_key.to_string(),
+                        value: "ok".to_string(),
+                    }],
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, WorkspaceError::InvalidEnvEntry(_)),
+                "expected InvalidEnvEntry for key {bad_key:?}, got {err:?}"
+            );
+        }
+
+        let err = workspace
+            .apply_env_updates(
+                "dev",
+                &[EnvChange::Set {
+                    layer: EnvLayer::Local,
+                    key: "TOKEN".to_string(),
+                    value: "line1\nline2".to_string(),
+                }],
+            )
+            .unwrap_err();
+        assert!(matches!(err, WorkspaceError::InvalidEnvEntry(_)));
+        assert!(!workspace.environment_path("dev", EnvLayer::Local).exists());
     }
 }

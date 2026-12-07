@@ -75,19 +75,20 @@ description: Reference of every global available to Postino pre-request and post
 <p>Variables set in the pre-request script are used to fill the request and are readable in the post-response script of the same run. They are never written to disk and no other request sees them. There is no <code>vars.unset</code>.</p>
 
 <h2 id="env"><code>env</code></h2>
-<p>The session environment: variables set by scripts since Postino started, on top of the active environment's files.</p>
+<p>The session environment: variables set by scripts since Postino started, on top of collection variables and the active environment's files.</p>
 <div class="table"><table>
     <thead><tr><th>Member</th><th>Description</th></tr></thead>
     <tbody>
-        <tr><td><code>env.get(name)</code></td><td>The session value if a script set one, otherwise the value from the active environment (<code>.local.env</code> over <code>.env</code>), as written in the file, without expanding the <a href="environments.html#composed-variables">variables it refers to</a>, otherwise <code>undefined</code>. Names are case sensitive.</td></tr>
-        <tr><td><code>env.set(name, value)</code></td><td>Sets a session variable. The value is converted with <code>String(value)</code>.</td></tr>
-        <tr><td><code>env.unset(name)</code></td><td>Removes the session variable, so the value from the environment files, if any, applies again.</td></tr>
+        <tr><td><code>env.get(name)</code></td><td>The session value if a script set one, otherwise the value from <a href="workspaces.html#collection-settings">collection variables</a>, otherwise the active environment (<code>.local.env</code> over <code>.env</code>), as written in the file, without expanding the <a href="environments.html#composed-variables">variables it refers to</a>, otherwise <code>undefined</code>. Names are case sensitive.</td></tr>
+        <tr><td><code>env.set(name, value, scope?)</code></td><td>Sets an environment variable, converting <code>value</code> with <code>String(value)</code>. Optional <code>scope</code> is <code>"session"</code> (default, in memory only), <code>"local"</code> (written to <code>.local.env</code>) or <code>"env"</code> (written to <code>.env</code>). Any other scope throws an <code>Error</code>.</td></tr>
+        <tr><td><code>env.unset(name, scope?)</code></td><td>Removes an environment variable. Optional <code>scope</code> is <code>"session"</code> (default), <code>"local"</code> or <code>"env"</code>. Any other scope throws an <code>Error</code>.</td></tr>
     </tbody>
 </table></div>
 <ul>
-    <li>Changes are applied after the script finishes, in the order they were made. They are visible to every later request until you quit Postino.</li>
-    <li>They are never written to an <code>.env</code> file. The environment editor lists them as <strong>session</strong>.</li>
-    <li>In a <a href="load-testing.html">load test</a>, each virtual user has its own copy of the session, so a token set by one user's login is used by that same user's next requests.</li>
+    <li>All changes take effect in the session immediately so later scripts in the same run see them.</li>
+    <li>With <code>"session"</code> (the default), values live only in memory until you quit Postino and the environment editor lists them as <strong>session</strong>.</li>
+    <li>With <code>"local"</code> or <code>"env"</code>, single requests in the app and <code>postino run</code> write the changes atomically to <code>environments/&lt;name&gt;.local.env</code> (creating it on first write) or <code>environments/&lt;name&gt;.env</code>, clear the session override and refresh an open, unmodified environment tab. If no environment is active, a warning is logged and the value stays in the session.</li>
+    <li>In a <a href="load-testing.html">load test</a>, writes never touch <code>.env</code> or <code>.local.env</code>: each virtual user keeps its own copy in memory only, so a token set by one user's login is used by that same user's next requests.</li>
 </ul>
 
 <h2 id="test-name-fn"><code>test(name, fn)</code></h2>

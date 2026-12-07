@@ -1284,3 +1284,123 @@ fn delete_environment_removes_both_files() {
         Err(WorkspaceError::EnvironmentNotFound(_))
     ));
 }
+
+#[test]
+fn create_request_defaults_to_inherited_auth() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut workspace = Workspace::open(temp.path()).expect("open");
+    let id = workspace
+        .create_request(None, "ping")
+        .expect("create request");
+    let request = workspace.load_request(&id).expect("load request");
+    assert_eq!(request.auth, postino_core::Auth::Inherit);
+}
+
+#[test]
+fn save_and_load_collection_settings_and_remove_when_empty() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut workspace = Workspace::open(temp.path()).expect("open");
+    let folder = workspace.create_folder(None, "api").expect("create folder");
+
+    // Missing file returns default (empty) settings.
+    assert_eq!(
+        workspace.load_collection(&folder).expect("load default"),
+        postino_core::CollectionSettings::default()
+    );
+
+    let settings = postino_core::CollectionSettings {
+        headers: vec![postino_core::KeyValue::new("X-Team", "core")],
+        vars: vec![postino_core::KeyValue::new("version", "v2")],
+        auth: postino_core::Auth::Bearer {
+            token: "{{token}}".to_string(),
+        },
+        pre_script: "vars.set('a', '1');".to_string(),
+        post_script: "log(res.status);".to_string(),
+    };
+    workspace
+        .save_collection(&folder, &settings)
+        .expect("save settings");
+    let file = temp
+        .path()
+        .join(&folder)
+        .join(postino_workspace::COLLECTION_FILE);
+    assert!(file.is_file());
+    assert_eq!(
+        workspace.load_collection(&folder).expect("reload"),
+        settings
+    );
+
+    // Saving empty settings removes .collection.postino cleanly.
+    workspace
+        .save_collection(&folder, &postino_core::CollectionSettings::default())
+        .expect("clear settings");
+    assert!(!file.exists());
+    assert_eq!(
+        workspace
+            .load_collection(&folder)
+            .expect("load after clear"),
+        postino_core::CollectionSettings::default()
+    );
+}
+
+#[test]
+fn load_and_save_collection_reject_workspace_root() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut workspace = Workspace::open(temp.path()).expect("open");
+    assert!(matches!(
+        workspace.load_collection(""),
+        Err(WorkspaceError::InvalidId(_))
+    ));
+    assert!(matches!(
+        workspace.save_collection("", &postino_core::CollectionSettings::default()),
+        Err(WorkspaceError::InvalidId(_))
+    ));
+}
+
+#[test]
+fn collection_chain_returns_outermost_to_innermost_and_excludes_root() {
+    let temp = TempDir::new().expect("temp dir");
+    // A stray root .collection.postino must never be included.
+    write_file(
+        &temp.path().join(postino_workspace::COLLECTION_FILE),
+        "X-Root: ignored\n",
+    );
+    let mut workspace = Workspace::open(temp.path()).expect("open");
+    workspace.create_folder(None, "api").expect("api");
+    workspace.create_folder(Some("api"), "v2").expect("v2");
+    workspace
+        .create_folder(Some("api/v2"), "users")
+        .expect("users");
+
+    let api_settings = postino_core::CollectionSettings {
+        vars: vec![postino_core::KeyValue::new("layer", "api")],
+        ..postino_core::CollectionSettings::default()
+    };
+    let users_settings = postino_core::CollectionSettings {
+        vars: vec![postino_core::KeyValue::new("layer", "users")],
+        ..postino_core::CollectionSettings::default()
+    };
+    workspace
+        .save_collection("api", &api_settings)
+        .expect("save api");
+    // Leave api/v2 without .collection.postino to verify intermediate folders are skipped.
+    workspace
+        .save_collection("api/v2/users", &users_settings)
+        .expect("save users");
+
+    assert!(
+        workspace
+            .collection_chain("root.postino")
+            .expect("root request")
+            .is_empty()
+    );
+    assert_eq!(
+        workspace
+            .collection_chain("api/v2/users/list.postino")
+            .expect("nested chain"),
+        vec![
+            ("api".to_string(), api_settings),
+            ("api/v2/users".to_string(), users_settings),
+        ]
+    );
+}

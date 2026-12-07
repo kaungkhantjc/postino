@@ -62,6 +62,7 @@ pub fn tooltip_lines(hint: &Hint) -> Vec<String> {
             Some(Origin::Environment(name)) => {
                 t!("request.variable.origin_environment", name = name)
             }
+            Some(Origin::Collection) => t!("request.variable.origin_collection"),
             Some(Origin::Session) => t!("request.variable.origin_session"),
             None => t!("request.variable.script_defined"),
         }

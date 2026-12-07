@@ -11,8 +11,10 @@
 use std::collections::HashSet;
 
 use postino_core::log_safe::is_sensitive_header;
-use postino_core::{Auth, Body, Environment, Request, VariableKind};
-use postino_runner::{SessionEnv, VariableLocation, preview, used_variables};
+use postino_core::{Auth, Body, CollectionSettings, Environment, KeyValue, Request, VariableKind};
+use postino_runner::{
+    SessionEnv, VariableLocation, preview_with_collections, used_variables_with_collections,
+};
 
 use super::define_variable::looks_sensitive;
 use super::script_heuristics;
@@ -71,6 +73,8 @@ pub enum PreviewValue {
 pub enum PreviewSource {
     /// A file of the active environment, by file name (`local.env`, `local.local.env`).
     File(String),
+    /// An enclosing collection's `.collection.postino`.
+    Collection,
     /// An override a script set during this session (`env.set`).
     Session,
     /// The request's own pre script (`vars.set`).
@@ -132,8 +136,28 @@ impl SendPreview {
 /// Builds the preview of `request` for the active environment `environment_name` (with its
 /// loaded `environment` and the names its `.local.env` defines, `local_names`) and the session
 /// overrides `session`.
+#[cfg(test)]
 pub fn build(
     request: &Request,
+    environment_name: Option<&str>,
+    environment: &Environment,
+    local_names: &HashSet<String>,
+    session: &SessionEnv,
+) -> SendPreview {
+    build_with_collections(
+        request,
+        &[],
+        environment_name,
+        environment,
+        local_names,
+        session,
+    )
+}
+
+/// [`build`], applying `collections` (ordered outermost to innermost).
+pub fn build_with_collections(
+    request: &Request,
+    collections: &[CollectionSettings],
     environment_name: Option<&str>,
     environment: &Environment,
     local_names: &HashSet<String>,
@@ -145,15 +169,31 @@ pub fn build(
     } else {
         &empty
     };
-    let resolved = preview(request, scope_environment, session).resolved;
+    let resolved =
+        preview_with_collections(request, collections, scope_environment, session).resolved;
+    let mut collection_vars: Vec<KeyValue> = Vec::new();
+    let mut script_names = script_heuristics::vars_set_names(&request.pre_script);
+    for collection in collections {
+        for entry in collection.vars.iter().filter(|entry| entry.enabled) {
+            match collection_vars
+                .iter_mut()
+                .find(|existing| existing.key == entry.key)
+            {
+                Some(existing) => existing.value.clone_from(&entry.value),
+                None => collection_vars.push(entry.clone()),
+            }
+        }
+        script_names.extend(script_heuristics::vars_set_names(&collection.pre_script));
+    }
     let context = VariableContext::new(
         environment_name.map(str::to_string),
         &environment.variables,
         session.as_slice(),
-        script_heuristics::vars_set_names(&request.pre_script),
-    );
+        script_names,
+    )
+    .with_collection_vars(collection_vars);
 
-    let used = used_variables(request);
+    let used = used_variables_with_collections(request, collections);
     let mut names: Vec<String> = Vec::new();
     let mut secret: HashSet<String> = HashSet::new();
     let mut in_url: HashSet<String> = HashSet::new();
@@ -188,14 +228,29 @@ pub fn build(
         variable.value == PreviewValue::Undefined && in_url.contains(&variable.name)
     });
 
+    let effective_auth = if request.auth != Auth::Inherit {
+        &request.auth
+    } else {
+        collections
+            .iter()
+            .rev()
+            .map(|c| &c.auth)
+            .find(|a| **a != Auth::Inherit)
+            .unwrap_or(&Auth::None)
+    };
+    let has_pre = !request.pre_script.trim().is_empty()
+        || collections.iter().any(|c| !c.pre_script.trim().is_empty());
+    let has_post = !request.post_script.trim().is_empty()
+        || collections.iter().any(|c| !c.post_script.trim().is_empty());
+
     SendPreview {
         method: resolved.method.clone(),
         url: resolved.url,
         url_has_undefined,
         environment: environment_name.map(str::to_string),
         headers: resolved.headers.len(),
-        auth: match &request.auth {
-            Auth::None => AuthSummary::None,
+        auth: match effective_auth {
+            Auth::None | Auth::Inherit => AuthSummary::None,
             Auth::Basic { .. } => AuthSummary::Basic,
             Auth::Bearer { .. } => AuthSummary::Bearer,
             Auth::ApiKey { .. } => AuthSummary::ApiKey,
@@ -209,8 +264,8 @@ pub fn build(
             Body::Form(_) => BodySummary::Form,
             Body::Multipart(_) => BodySummary::Multipart,
         },
-        pre_script: !request.pre_script.trim().is_empty(),
-        post_script: !request.post_script.trim().is_empty(),
+        pre_script: has_pre,
+        post_script: has_post,
         variables,
     }
 }
@@ -239,6 +294,7 @@ fn preview_variable(
             };
             let source = match origin {
                 Origin::Session => PreviewSource::Session,
+                Origin::Collection => PreviewSource::Collection,
                 Origin::Environment(environment) => {
                     let file = if local_names.contains(&name) {
                         format!("{environment}.local.env")

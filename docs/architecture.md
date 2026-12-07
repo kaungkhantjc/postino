@@ -63,19 +63,30 @@ workspace crate would need a `workspace -> load -> runner` dependency edge.
 
 ## The run pipeline
 
-`Runner::run(&Request, &Environment, &mut SessionEnv) -> RunResult`:
+`Runner::run_with_collections(&Request, &[CollectionSettings], &Environment, &mut SessionEnv) -> RunResult`
+(with `Runner::run` passing an empty collection slice):
 
-0. For an `oauth2` auth, get the token of its profile (`postino_oauth::ensure_token`): reuse a
+0. Resolve effective auth through the enclosing collection chain (`Auth::Inherit` walks innermost to
+   outermost). For an `oauth2` auth, get the token of its profile (`postino_oauth::ensure_token`): reuse a
    valid one, refresh an expired one, or run the grant. A failure stops the run
    (`FailedStage::Auth`) before the pre script, which has no network.
-1. Build the variable scope (request variables, session overrides, active environment).
-2. Run the pre script, if any, and apply its mutations to the request.
+1. Merge collection headers and variables (outermost to innermost; request headers win by
+   case-insensitive name) and build the variable scope (`vars.set`, session overrides,
+   collection variables, active environment).
+2. Run the pre scripts in order (outermost collection -> innermost collection -> request), skipping
+   empty scripts, and apply their mutations to the request and `SessionEnv`.
 3. Interpolate into a `ResolvedRequest`: only enabled entries, final URL with the query appended.
 4. Send it with `postino-http`. A 4xx or 5xx status is a normal response, not an error.
-5. Run the post script, if any, and apply its response mutations (body and headers) and environment
-   changes to the `Response` and `SessionEnv`.
+5. Run the post scripts in order (outermost collection -> innermost collection -> request), apply
+   response mutations (body and headers) and environment changes to `Response` and `SessionEnv`,
+   and record any `"local"`/`"env"` scoped changes in `RunResult::persisted_env_changes` so
+   `postino-app` and `postino run` can persist them to disk outside `postino-runner`.
 6. Return everything the UI needs to render (response, tests, console lines, warnings), plus the
    stage that failed, if any.
+
+`postino-app` caches non-empty `.collection.postino` settings in `AppState::collections` (keyed by
+folder id, with a monotonic `collections_generation` counter) so `render` never reads collection
+files from disk.
 
 An exception in the pre script aborts the run before sending. An exception in the post script is
 reported and the response is still shown. Unknown variables are left untouched and reported as

@@ -46,11 +46,11 @@ env.set("orderId", res.json().id);
 
 <h2>When they run</h2>
 <ol class="steps">
-    <li>The <strong>pre-request</strong> script runs first. It sees the request before variables are replaced, and can change its method, URL, headers and body, and set variables with <code>vars.set()</code>.</li>
-    <li>Postino replaces the <code>{{ }}</code> markers, applies the <a href="requests.html#authentication">Auth tab</a> and sends the request.</li>
-    <li>The <strong>post-response</strong> script runs with the response in <code>res</code> and the request as it was actually sent in <code>req</code>. It can inspect raw bytes with <code>res.bodyBytes</code>, transform the response body and headers before they are rendered, run tests and store values for later requests with <code>env.set()</code>.</li>
+    <li>The <strong>pre-request</strong> scripts run first, in order from <strong>outermost collection folder</strong> to <strong>innermost collection folder</strong>, then the request's own pre-request script. They see the request before variables are replaced (with collection headers already merged), share <code>req</code>, <code>vars</code> and <code>env</code>, and can change the method, URL, headers and body or set variables with <code>vars.set()</code>.</li>
+    <li>Postino replaces the <code>{{ }}</code> markers, applies the effective <a href="requests.html#authentication">Auth</a> (from the request or its parent collection) and sends the request.</li>
+    <li>The <strong>post-response</strong> scripts run in the same order (outermost collection, then innermost collection, then the request) with the response in <code>res</code> and the sent request in <code>req</code>. An outer collection script can inspect raw bytes with <code>res.bodyBytes</code> or transform the response body and headers (for example, decrypting a payload) before the request's own tests run, and store values for later requests with <code>env.set()</code>.</li>
 </ol>
-<p>An empty script is skipped. An error in the pre-request script stops the run before anything is sent. An error in the post-response script is reported, but the response and the tests that already ran are still shown.</p>
+<p>An empty script is skipped. An error in any pre-request script stops the run before anything is sent. An error in a post-response script stops any remaining post-response scripts in the chain and is reported, while keeping the response and any tests that already ran.</p>
 
 <h2>Writing tests</h2>
 <p>A test is a name and a function. Inside it, <code>expect(value)</code> gives you matchers that throw when the check fails:</p>

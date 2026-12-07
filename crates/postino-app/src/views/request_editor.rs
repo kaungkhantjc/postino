@@ -35,8 +35,8 @@ use crate::state::ui_tabs::RequestTab;
 use crate::state::variable_hint::{self, VariableContext};
 use crate::theme::PaletteExt;
 use crate::theme::metrics::{
-    AUTH_FORM_MAX_WIDTH, AUTH_LABEL_WIDTH, OAUTH_FORM_MAX_WIDTH, RADIUS_MD, SEND_BUTTON_HEIGHT,
-    SEND_BUTTON_MIN_WIDTH,
+    AUTH_FORM_MAX_WIDTH, AUTH_LABEL_WIDTH, OAUTH_FORM_MAX_WIDTH, RADIUS_MD, RADIUS_SM,
+    SEND_BUTTON_HEIGHT, SEND_BUTTON_MIN_WIDTH,
 };
 use crate::views::components::NeutralButtonExt;
 use crate::views::components::variable_chip::highlight_style;
@@ -963,12 +963,18 @@ impl AppView {
         // Names the pre script sets with `vars.set(...)` count as defined too: the script never
         // runs while editing, so it cannot be seen resolving them the way a real send does.
         let environment = self.active_environment();
+        let chain = self.state.collection_chain(&tab_id);
+        let mut script_names = script_heuristics::vars_set_names(&request.pre_script);
+        for (_, settings) in &chain {
+            script_names.extend(script_heuristics::vars_set_names(&settings.pre_script));
+        }
         let context = VariableContext::new(
             self.state.active_environment.clone(),
             &environment.variables,
             self.state.session_env.as_slice(),
-            script_heuristics::vars_set_names(&request.pre_script),
-        );
+            script_names,
+        )
+        .with_collection_vars(self.state.collection_vars_for(&tab_id));
         if *self.request_editor.variable_context != context {
             self.request_editor.variable_context = Rc::new(context);
         }
@@ -1193,13 +1199,7 @@ impl AppView {
                 &self.request_editor.query,
                 cx,
             ),
-            RequestTab::Headers => self.render_key_value_table(
-                tab_id,
-                RowKind::Headers,
-                &request.headers,
-                &self.request_editor.headers,
-                cx,
-            ),
+            RequestTab::Headers => self.render_headers_tab(tab_id, request, cx),
             RequestTab::Auth => self.render_auth_tab(tab_id, request, cx),
             RequestTab::Body => self.render_body_tab(tab_id, request, cx),
             RequestTab::Pre => render_boxed_editor(&self.request_editor.pre_editor, cx),
@@ -1247,6 +1247,21 @@ impl AppView {
         };
 
         let mut content = v_flex().gap_2();
+        if current_kind == AuthKind::Inherit {
+            let chain = self.state.collection_chain(tab_id);
+            let summary = crate::views::collection_editor::inherited_auth_summary(&chain);
+            content = content.child(
+                div()
+                    .p_3()
+                    .rounded(px(RADIUS_MD))
+                    .bg(palette.surface)
+                    .border_1()
+                    .border_color(palette.border)
+                    .text_sm()
+                    .text_color(palette.fg_muted)
+                    .child(summary),
+            );
+        }
         if current_kind == AuthKind::None {
             content = content.child(
                 div()
@@ -1447,6 +1462,96 @@ impl AppView {
             )
             .child(div().flex_1().min_h_0().child(body_content))
             .into_any_element()
+    }
+
+    /// Renders the Headers tab: read-only inherited collection headers (when any exist) above the
+    /// request's own editable headers table.
+    fn render_headers_tab(
+        &self,
+        tab_id: &str,
+        request: &Request,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let own = self.render_key_value_table(
+            tab_id,
+            RowKind::Headers,
+            &request.headers,
+            &self.request_editor.headers,
+            cx,
+        );
+        let chain = self.state.collection_chain(tab_id);
+        let inherited = crate::state::collection_edit::inherited_headers(&chain, &request.headers);
+        if inherited.is_empty() {
+            return own;
+        }
+        let palette = cx.palette();
+        let mono = cx.theme().mono_font_family.clone();
+        let mut block = v_flex()
+            .gap_1()
+            .p_2()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.surface)
+            .border_1()
+            .border_color(palette.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.fg_subtle)
+                    .child(t!("request.headers.inherited_title")),
+            );
+        for header in inherited {
+            let folder_name = header
+                .source_folder
+                .rsplit('/')
+                .next()
+                .unwrap_or(&header.source_folder)
+                .to_string();
+            let text_color = if header.overridden {
+                palette.fg_subtle
+            } else {
+                palette.fg_muted
+            };
+            let mut key_el = div()
+                .w(px(180.0))
+                .flex_shrink_0()
+                .font_family(mono.clone())
+                .text_xs()
+                .text_color(text_color)
+                .truncate()
+                .child(header.key);
+            let mut val_el = div()
+                .flex_1()
+                .min_w_0()
+                .font_family(mono.clone())
+                .text_xs()
+                .text_color(text_color)
+                .truncate()
+                .child(header.value);
+            if header.overridden {
+                key_el = key_el.line_through();
+                val_el = val_el.line_through();
+            }
+            block = block.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .py(px(2.0))
+                    .child(key_el)
+                    .child(val_el)
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(palette.hover)
+                            .text_xs()
+                            .text_color(palette.fg_subtle)
+                            .child(folder_name),
+                    ),
+            );
+        }
+        v_flex().gap_2().child(block).child(own).into_any_element()
     }
 
     /// Renders an editable key-value table (Params, Headers or Form body): one row per entry,
@@ -1815,7 +1920,7 @@ fn body_type_display_label(kind: BodyKind) -> String {
 
 /// Renders one of telaio's editors boxed like the code editors around it, or nothing before the
 /// first [`RequestEditorEntities::sync`].
-fn render_boxed_editor(
+pub(crate) fn render_boxed_editor(
     editor: &Option<Entity<telaio_editor::EditorView>>,
     cx: &Context<AppView>,
 ) -> AnyElement {

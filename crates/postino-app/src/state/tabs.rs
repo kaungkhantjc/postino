@@ -7,6 +7,7 @@ use std::time::Instant;
 use postino_core::Request;
 
 use super::auth_edit::{self, AuthKind, AuthStash};
+use super::collection_edit::{self, CollectionEditTab};
 use super::edit_history::{EditHistory, Snapshot};
 use super::env_edit::{self, EnvEditTab};
 use super::git_diff::{self, DiffTab};
@@ -26,6 +27,8 @@ pub enum TabKind {
     Request(Box<Request>),
     /// An environment editor tab (`state::env_edit`). Boxed for the same reason as `LoadTest`.
     Environment(Box<EnvEditTab>),
+    /// A collection settings editor tab (`state::collection_edit`).
+    Collection(Box<CollectionEditTab>),
     /// A load test tab. Boxed: `LoadTestTab` is far larger than `Request` (it carries the run
     /// history and the latest snapshot), and clippy's `large_enum_variant` flags the gap between
     /// the two otherwise.
@@ -80,6 +83,7 @@ impl OpenTab {
         match &self.kind {
             TabKind::Request(request) => Some(request.as_ref()),
             TabKind::Environment(_)
+            | TabKind::Collection(_)
             | TabKind::LoadTest(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
@@ -94,11 +98,29 @@ impl OpenTab {
         match &mut self.kind {
             TabKind::Request(request) => Some(request.as_mut()),
             TabKind::Environment(_)
+            | TabKind::Collection(_)
             | TabKind::LoadTest(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
             | TabKind::Log(_)
             | TabKind::WhatsNew => None,
+        }
+    }
+
+    /// This tab's collection settings editor state, if it is a [`TabKind::Collection`].
+    pub fn collection(&self) -> Option<&CollectionEditTab> {
+        match &self.kind {
+            TabKind::Collection(edit) => Some(edit.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// This tab's collection settings editor state, mutably, if it is a [`TabKind::Collection`].
+    pub fn collection_mut(&mut self) -> Option<&mut CollectionEditTab> {
+        self.revision += 1;
+        match &mut self.kind {
+            TabKind::Collection(edit) => Some(edit.as_mut()),
+            _ => None,
         }
     }
 
@@ -111,12 +133,19 @@ impl OpenTab {
         }
     }
 
-    /// Switches this tab's request auth to `kind`, keeping what the other auth types held (see
-    /// [`auth_edit::set_auth_kind`]). Does nothing for a tab that is not a request.
+    /// Switches this tab's request or collection auth to `kind`, keeping what the other auth types
+    /// held (see [`auth_edit::set_auth_kind_on`]). Does nothing for other tab kinds.
     pub fn set_auth_kind(&mut self, kind: AuthKind) {
         self.revision += 1;
-        if let TabKind::Request(request) = &mut self.kind {
-            auth_edit::set_auth_kind(request, kind, &mut self.auth_stash);
+        match &mut self.kind {
+            TabKind::Request(request) => {
+                auth_edit::set_auth_kind(request, kind, &mut self.auth_stash);
+            }
+            TabKind::Collection(edit) => {
+                auth_edit::set_auth_kind_on(&mut edit.settings.auth, kind, &mut self.auth_stash);
+                self.dirty = edit.is_dirty();
+            }
+            _ => {}
         }
     }
 
@@ -193,6 +222,7 @@ impl OpenTab {
         match &self.kind {
             TabKind::Environment(edit) => Some(edit.as_ref()),
             TabKind::Request(_)
+            | TabKind::Collection(_)
             | TabKind::LoadTest(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
@@ -206,6 +236,7 @@ impl OpenTab {
         match &mut self.kind {
             TabKind::Environment(edit) => Some(edit.as_mut()),
             TabKind::Request(_)
+            | TabKind::Collection(_)
             | TabKind::LoadTest(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
@@ -220,6 +251,7 @@ impl OpenTab {
             TabKind::LoadTest(load_test) => Some(load_test.as_ref()),
             TabKind::Request(_)
             | TabKind::Environment(_)
+            | TabKind::Collection(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
             | TabKind::Log(_)
@@ -233,6 +265,7 @@ impl OpenTab {
             TabKind::Welcome(welcome) => Some(welcome),
             TabKind::Request(_)
             | TabKind::Environment(_)
+            | TabKind::Collection(_)
             | TabKind::LoadTest(_)
             | TabKind::Diff(_)
             | TabKind::Log(_)
@@ -278,6 +311,7 @@ impl OpenTab {
             TabKind::LoadTest(load_test) => Some(load_test.as_mut()),
             TabKind::Request(_)
             | TabKind::Environment(_)
+            | TabKind::Collection(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
             | TabKind::Log(_)
@@ -377,6 +411,17 @@ impl TabsState {
         }
     }
 
+    /// Opens `edit` as the editor tab of its collection folder and makes it active. If that
+    /// folder already has a collection tab, it is made active instead and `edit` is dropped.
+    pub fn open_collection(&mut self, edit: CollectionEditTab) -> usize {
+        let id = collection_edit::tab_id(&edit.folder_id);
+        if let Some(index) = self.index_of(&id) {
+            self.active = Some(index);
+            return index;
+        }
+        self.push_and_activate(id, TabKind::Collection(Box::new(edit)))
+    }
+
     /// Opens the welcome tab with `welcome` and makes it active. If it is already open, it is
     /// made active and its content replaced, so its recent workspaces are fresh. Returns the
     /// tab's index.
@@ -454,6 +499,7 @@ impl TabsState {
                 auth_stash: AuthStash::default(),
             })),
             TabKind::Environment(_)
+            | TabKind::Collection(_)
             | TabKind::LoadTest(_)
             | TabKind::Welcome(_)
             | TabKind::Diff(_)
@@ -565,6 +611,9 @@ impl TabsState {
             if let Some(history) = &mut tab.history {
                 history.mark_saved();
             }
+            if let Some(edit) = tab.collection_mut() {
+                edit.mark_saved();
+            }
         }
     }
 
@@ -584,6 +633,11 @@ impl TabsState {
         for tab in &mut self.open {
             if let Some(rest) = matching_rest(&tab.id, old_prefix) {
                 tab.id = format!("{new_prefix}{rest}");
+            } else if let TabKind::Collection(edit) = &mut tab.kind
+                && let Some(rest) = matching_rest(&edit.folder_id, old_prefix)
+            {
+                edit.folder_id = format!("{new_prefix}{rest}");
+                tab.id = collection_edit::tab_id(&edit.folder_id);
             }
         }
     }
@@ -593,7 +647,11 @@ impl TabsState {
     pub fn close_prefix(&mut self, prefix: &str) {
         let mut index = 0;
         while index < self.open.len() {
-            if matching_rest(&self.open[index].id, prefix).is_some() {
+            let matches = matching_rest(&self.open[index].id, prefix).is_some()
+                || self.open[index]
+                    .collection()
+                    .is_some_and(|edit| matching_rest(&edit.folder_id, prefix).is_some());
+            if matches {
                 self.close(index);
             } else {
                 index += 1;

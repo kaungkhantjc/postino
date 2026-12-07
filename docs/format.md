@@ -106,8 +106,8 @@ line starting with `::: ` (three colons and a space): `::: <kind> [argument]`.
   `section "pre" does not take an argument`.
 - `body` requires exactly one argument, its type: `json`, `text`, `xml`, `form` or `multipart`. No argument at
   all is `missing body type`; any other word is `unknown body type`.
-- `auth` requires exactly one argument, its type: `basic`, `bearer`, `apikey` or `oauth2`. No argument at
-  all is `missing auth type`; any other word is `unknown auth type`.
+- `auth` requires exactly one argument, its type: `inherit`, `none`, `basic`, `bearer`, `apikey` or `oauth2`. No argument at
+  all is `missing auth type`; any other word is `unknown auth type`. `inherit` and `none` take no field lines.
 - The content of a section is every line after its marker, up to the next `::: ` marker or end of
   file. **Trailing blank lines of that content are dropped** (interior blank lines are kept, so a
   multi-paragraph `docs` section can have blank lines between paragraphs; only the ones right
@@ -129,6 +129,8 @@ value may hold `{{ }}` markers and template functions.
 
 | Type | Fields |
 |---|---|
+| `inherit` | none (inherits from the enclosing `.collection.postino` chain; default for newly created requests) |
+| `none` | none (explicitly disables inherited authorization) |
 | `basic` | `username`, `password` |
 | `bearer` | `token` |
 | `apikey` | `name` (the header or query parameter name), `value`, `in` (`header` or `query`) |
@@ -210,8 +212,8 @@ GET https://example.com
 Accept: */*
 ```
 
-A section that is structurally absent is omitted entirely: an empty `query` list, `Auth::None`,
-`Body::None`, or an empty `pre_script`/`post_script`/`docs` string. See §5.2 and §5.3 for the two
+A section that is structurally absent is omitted entirely: an empty `query` list, `Auth::None` in a `.postino` request file,
+`Body::None`, or an empty `pre_script`/`post_script`/`docs` string. (`Auth::Inherit` in a request file is written as `::: auth inherit`.) See §5.2 and §5.3 for the two
 exceptions (an `auth` or a `body` whose type is set but whose content is empty).
 
 The parser accepts sections in any order and with any spacing; only the serializer is canonical.
@@ -259,7 +261,28 @@ tests in `crates/postino-format/src/format.rs` and the fixtures under
 `crates/postino-format/tests/fixtures/`, including CRLF input, escaped markers, empty values,
 unicode, `=` inside values, and `:` inside header values.
 
-## 8. Environment files (`.env`)
+## 8. Collection settings (`.collection.postino`)
+
+A subfolder in the workspace can contain a `.collection.postino` file holding shared settings for
+every request beneath it (and nested subfolders). The workspace root itself is not a collection and
+cannot have a `.collection.postino` file.
+
+- **Structure:** no request line. Starts with an optional top header block (same `Name: value` and
+  `#` disable syntax as §4), followed by zero or more sections from `vars`, `auth`, `pre`, `post`
+  (in canonical order when serialized).
+- **`::: vars`:** `key = value` lines (same line rules as `::: query`, including `#` to disable).
+  Inner collection variables override outer collection variables; both sit between session variables
+  and the active environment (§9).
+- **`::: auth <type>`:** same syntax as §5.2. An omitted `::: auth` section defaults to `inherit`
+  (and `Auth::Inherit` is omitted when serializing), whereas `Auth::None` is written as
+  `::: auth none` so an explicit opt-out of parent collection auth round-trips.
+- **`::: pre` / `::: post`:** shared pre-request and post-response JavaScript, run from outermost
+  collection to innermost collection before the request's own script.
+- **Empty file removal:** when all headers, variables, scripts are empty and `auth` is `inherit`,
+  `CollectionSettings::is_empty()` is true and saving removes `.collection.postino` from disk
+  instead of leaving an empty file.
+
+## 9. Environment files (`.env`)
 
 `environments/<name>.env`, one flat list of variables, versioned normally.
 `environments/<name>.local.env` is the optional, gitignored counterpart for secrets; its values
@@ -294,7 +317,7 @@ present in both keeps its **position** from the base file but takes its **value*
 file; a key only in the local file is appended at the end, in the local file's order. At least one
 of the two files must exist for `load_environment` to succeed.
 
-### 8.1 Workspace configuration (`.postino/project.toml`)
+### 9.1 Workspace configuration (`.postino/project.toml`)
 
 Settings that belong to the workspace and are shared through git, parsed by
 `crates/postino-format/src/project.rs` and read and written by `postino-workspace`'s
@@ -323,7 +346,7 @@ local = "teal"
   ignored. A file that is not valid TOML is reported and never overwritten.
 - Keys are written sorted, so the same configuration always gives the same text.
 
-## 9. Variable resolution
+## 10. Variable resolution
 
 `{{name}}` (whitespace inside the braces is allowed: `{{ name }}`) is replaced wherever
 interpolation runs: the URL, header names and values, query keys and values, the fields of the
@@ -331,7 +354,8 @@ interpolation runs: the URL, header names and values, query keys and values, the
 
 1. request variables set by the pre script this run (`vars.set`);
 2. runtime environment overrides set by scripts (`env.set`), kept for the whole app session;
-3. the active environment (`.local.env` merged over `.env`, see §8).
+3. collection variables from enclosing `.collection.postino` files (innermost subfolder wins over outer subfolders);
+4. the active environment (`.local.env` merged over `.env`, see §9).
 
 A disabled entry (`enabled: false`) in any layer is skipped as if it were not present, falling
 through to the next layer.
@@ -340,8 +364,8 @@ An unresolved `{{name}}` (no matching variable in any layer) is left exactly as 
 output, and reported as a warning (`unknown variable`) alongside the run's result; it never aborts
 anything.
 
-The value of a variable from the active environment (layer 3) is interpolated in turn (#301), with
-the same three-layer lookup: `usersUrl = {{baseUrl}}/v2/users` sends the URL with `baseUrl`
+The value of a variable from a collection (layer 3) or the active environment (layer 4) is interpolated in turn (#301), with
+the same four-layer lookup: `usersUrl = {{baseUrl}}/v2/users` sends the URL with `baseUrl`
 replaced, and template functions inside the value are evaluated. A value that leads back to a
 variable already being expanded (`a = {{b}}`, `b = {{a}}`) is not expanded: the marker stays as
 written and a `circular variable reference: a -> b -> a` warning is reported. Values set by
@@ -350,7 +374,7 @@ rescanned (`{{outer}}` where a script set `outer` to `{{inner}}` stays `{{inner}
 `{{` with no following `}}` anywhere in the rest of the text is left untouched with no warning at
 all: it is simply not treated as a marker.
 
-## 10. Template functions
+## 11. Template functions
 
 Inside `{{ }}`, content that looks like `name(arg, arg, ...)` (an identifier immediately followed
 by `(`, ending in `)`) is evaluated as a function call instead of looked up as a variable name.

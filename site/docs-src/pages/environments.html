@@ -53,7 +53,7 @@ password=correct-horse-battery-staple
 apiKey=sk_test_51H...
 ```
 <p>The format is one <code>KEY=value</code> per line. Lines starting with <code>#</code> are comments. The value is everything after the first <code>=</code>, kept exactly as written: no quotes, no escaping and no trimming. The full rules are in the <a href="file-format.html#environment-files">file format reference</a>.</p>
-<p>You can edit these files in any editor while Postino is open. Postino reads the active environment again every time it sends a request and when its window gets the focus back, so new values apply without reopening the workspace. An environment tab that is already open keeps the values it loaded; close and reopen it.</p>
+<p>You can edit these files in any editor while Postino is open. Postino reads the active environment again every time it sends a request and when its window gets the focus back, so new values apply without reopening the workspace. When a script persists a variable with <code>env.set(key, value, "local" | "env")</code> or removes one with <code>env.unset(key, "local" | "env")</code>, Postino also refreshes an open, unmodified environment tab right away.</p>
 
 <div class="callout warning">
     <span class="title">Keep secrets out of git</span>
@@ -89,7 +89,8 @@ apiKey=sk_test_51H...
 <p>When Postino replaces <code>{{name}}</code>, it looks in these layers and uses the first one that has the variable:</p>
 <ol class="steps">
     <li><strong>Pre-request variables.</strong> Set with <code>vars.set()</code> by the pre-request script of this run. They exist only for this one send.</li>
-    <li><strong>Session variables.</strong> Set with <code>env.set()</code> by any script since Postino started. They are shared by every request and disappear when you quit.</li>
+    <li><strong>Session variables.</strong> Set with <code>env.set()</code> by any script since Postino started. They are shared by every request and disappear when you quit (unless persisted with <code>"local"</code> or <code>"env"</code> scope).</li>
+    <li><strong>Collection variables.</strong> Defined in <code>.collection.postino</code> files of enclosing folders (innermost folder wins over outer folders).</li>
     <li><strong><code>.local.env</code></strong> of the active environment.</li>
     <li><strong><code>.env</code></strong> of the active environment.</li>
 </ol>

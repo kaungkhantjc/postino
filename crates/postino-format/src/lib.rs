@@ -30,6 +30,7 @@ mod script_convert;
 mod semantic_diff;
 
 pub mod bruno;
+pub mod collection;
 pub mod curl;
 pub mod env;
 pub mod highlight;

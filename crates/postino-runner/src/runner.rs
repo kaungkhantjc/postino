@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use postino_core::{
-    ApiKeyLocation, Auth, Environment, KeyValue, OAUTH_TOKEN_FUNCTION, OAuthProfile, Request,
-    ResolvedRequest, Response, TokenPlacement, VarScope, oauth_token_calls, oauth_token_variable,
+    ApiKeyLocation, Auth, CollectionSettings, Environment, KeyValue, OAUTH_TOKEN_FUNCTION,
+    OAuthProfile, Request, ResolvedRequest, Response, TokenPlacement, VarScope, oauth_token_calls,
+    oauth_token_variable,
 };
 use postino_http::{Client, HttpError, SendOptions};
 use postino_oauth::{
@@ -17,6 +18,7 @@ use postino_oauth::{
 };
 use postino_script::{PostContext, PreContext, ScriptEngine};
 
+use crate::inherit::{effective_auth, effective_request, merge_vars};
 use crate::resolve::{MultipartFiles, resolve};
 use crate::result::{FailedStage, RunResult};
 use crate::script_bridge::{
@@ -76,7 +78,21 @@ impl OAuthConfig {
     /// auth, or an unknown profile, leaves `request` as it is.
     #[must_use]
     pub fn with_snippet_token(&self, request: &Request, environment: &str) -> Request {
-        let Auth::OAuth2 { profile, scope } = &request.auth else {
+        self.with_snippet_token_with_collections(request, &[], environment)
+    }
+
+    /// [`Self::with_snippet_token`], resolving [`Auth::Inherit`] through `collections` (ordered
+    /// outermost to innermost) first so an inherited OAuth 2.0 profile also renders its token or
+    /// [`SNIPPET_TOKEN_PLACEHOLDER`].
+    #[must_use]
+    pub fn with_snippet_token_with_collections(
+        &self,
+        request: &Request,
+        collections: &[CollectionSettings],
+        environment: &str,
+    ) -> Request {
+        let resolved_auth = effective_auth(collections, &request.auth);
+        let Auth::OAuth2 { profile, scope } = &resolved_auth else {
             return request.clone();
         };
         let Some(profile) = self.profile(profile) else {
@@ -152,28 +168,51 @@ impl Runner {
         environment: &Environment,
         session_env: &SessionEnv,
     ) -> Vec<OAuthRun> {
-        let vars = VarScope {
-            request_vars: &[],
-            session_env: session_env.as_slice(),
-            environment: &environment.variables,
-        };
-        let mut wanted: Vec<(String, String)> = Vec::new();
-        for request in requests {
-            if let Auth::OAuth2 { profile, scope } = &request.auth {
-                wanted.push((profile.clone(), scope.clone()));
+        let pairs: Vec<(&Request, &[CollectionSettings])> =
+            requests.iter().map(|&req| (req, &[][..])).collect();
+        self.prepare_oauth_with_collections(&pairs, environment, session_env)
+    }
+
+    /// [`Self::prepare_oauth`], resolving each request's effective auth, headers, and variables
+    /// through its enclosing `collections` (ordered outermost to innermost).
+    pub fn prepare_oauth_with_collections(
+        &self,
+        requests: &[(&Request, &[CollectionSettings])],
+        environment: &Environment,
+        session_env: &SessionEnv,
+    ) -> Vec<OAuthRun> {
+        let mut wanted: Vec<(String, String, Vec<KeyValue>)> = Vec::new();
+        for (request, collections) in requests {
+            let effective = effective_request(request, collections);
+            let collection_vars = merge_vars(collections);
+            let vars = VarScope {
+                request_vars: &[],
+                session_env: session_env.as_slice(),
+                collection_vars: &collection_vars,
+                environment: &environment.variables,
+            };
+            if let Auth::OAuth2 { profile, scope } = &effective.auth {
+                wanted.push((profile.clone(), scope.clone(), collection_vars.clone()));
             }
-            for profile in oauth_token_profiles(request, &vars) {
-                wanted.push((profile, String::new()));
+            for profile in oauth_token_profiles(&effective, &vars) {
+                wanted.push((profile, String::new(), collection_vars.clone()));
             }
         }
         let mut runs = Vec::new();
         let mut seen = Vec::new();
-        for (profile, scope) in wanted {
+        for (profile, scope, collection_vars) in wanted {
             if seen.contains(&(profile.clone(), scope.clone())) {
                 continue;
             }
             seen.push((profile.clone(), scope.clone()));
-            runs.push(self.oauth_token(&profile, &scope, environment, session_env, Force::None));
+            runs.push(self.oauth_token_with_vars(
+                &profile,
+                &scope,
+                environment,
+                session_env,
+                &collection_vars,
+                Force::None,
+            ));
         }
         runs
     }
@@ -188,9 +227,23 @@ impl Runner {
         session_env: &SessionEnv,
         force: Force,
     ) -> OAuthRun {
+        self.oauth_token_with_vars(name, scope, environment, session_env, &[], force)
+    }
+
+    /// [`Self::oauth_token`], including `collection_vars` when interpolating profile fields.
+    fn oauth_token_with_vars(
+        &self,
+        name: &str,
+        scope: &str,
+        environment: &Environment,
+        session_env: &SessionEnv,
+        collection_vars: &[KeyValue],
+        force: Force,
+    ) -> OAuthRun {
         let vars = VarScope {
             request_vars: &[],
             session_env: session_env.as_slice(),
+            collection_vars,
             environment: &environment.variables,
         };
         match self.oauth.profile(name) {
@@ -238,7 +291,19 @@ impl Runner {
         environment: &Environment,
         session_env: &mut SessionEnv,
     ) -> RunResult {
-        self.execute(request, environment, session_env, |resolved| {
+        self.run_with_collections(request, &[], environment, session_env)
+    }
+
+    /// [`Self::run`], applying `collections` (ordered outermost to innermost): merged headers,
+    /// collection variables, effective auth, and chained pre/post scripts.
+    pub fn run_with_collections(
+        &self,
+        request: &Request,
+        collections: &[CollectionSettings],
+        environment: &Environment,
+        session_env: &mut SessionEnv,
+    ) -> RunResult {
+        self.execute(request, collections, environment, session_env, |resolved| {
             postino_http::send(resolved, &self.options)
         })
     }
@@ -258,7 +323,19 @@ impl Runner {
         session_env: &mut SessionEnv,
         client: &Client,
     ) -> RunResult {
-        self.execute(request, environment, session_env, |resolved| {
+        self.run_with_client_and_collections(request, &[], environment, session_env, client)
+    }
+
+    /// [`Self::run_with`], applying `collections` (ordered outermost to innermost).
+    pub fn run_with_client_and_collections(
+        &self,
+        request: &Request,
+        collections: &[CollectionSettings],
+        environment: &Environment,
+        session_env: &mut SessionEnv,
+        client: &Client,
+    ) -> RunResult {
+        self.execute(request, collections, environment, session_env, |resolved| {
             client.send(resolved)
         })
     }
@@ -273,13 +350,14 @@ impl Runner {
         session_env: &mut SessionEnv,
         send: impl FnOnce(&ResolvedRequest) -> Result<Response, HttpError>,
     ) -> RunResult {
-        self.execute(request, environment, session_env, send)
+        self.execute(request, &[], environment, session_env, send)
     }
 
     /// The pipeline behind [`Self::run`] and [`Self::run_with`], which only differ in `send`.
     fn execute(
         &self,
         request: &Request,
+        collections: &[CollectionSettings],
         environment: &Environment,
         session_env: &mut SessionEnv,
         send: impl FnOnce(&ResolvedRequest) -> Result<Response, HttpError>,
@@ -287,13 +365,24 @@ impl Runner {
         let started_at = SystemTime::now();
         let mut console = Vec::new();
         let mut tests = Vec::new();
+        let mut persisted_env_changes = Vec::new();
+
+        let collection_vars = merge_vars(collections);
+        let mut working_request = effective_request(request, collections);
 
         // 0. The OAuth 2.0 token, before the pre script: scripts have no network, and the token
-        // only depends on the environment.
+        // only depends on the environment and collection variables.
         let mut token_auth_value = None;
         let mut oauth: Option<OAuthRun> = None;
-        if let Auth::OAuth2 { profile, scope } = &request.auth {
-            let run = self.oauth_token(profile, scope, environment, session_env, Force::None);
+        if let Auth::OAuth2 { profile, scope } = &working_request.auth {
+            let run = self.oauth_token_with_vars(
+                profile,
+                scope,
+                environment,
+                session_env,
+                &collection_vars,
+                Force::None,
+            );
             match (&run.result, self.oauth.profile(profile)) {
                 (Ok(token), Some(profile)) => {
                     token_auth_value = Some(token_auth(profile, &token.access_token));
@@ -312,6 +401,7 @@ impl Runner {
                         finished_at: SystemTime::now(),
                         oauth: Some(run),
                         oauth_more: Vec::new(),
+                        persisted_env_changes: Vec::new(),
                     };
                 }
             }
@@ -329,9 +419,10 @@ impl Runner {
             let vars = VarScope {
                 request_vars: &[],
                 session_env: session_env.as_slice(),
+                collection_vars: &collection_vars,
                 environment: &environment.variables,
             };
-            oauth_token_profiles(request, &vars)
+            oauth_token_profiles(&working_request, &vars)
         };
         for name in calls {
             let already = oauth
@@ -341,7 +432,14 @@ impl Runner {
             if already {
                 continue;
             }
-            let run = self.oauth_token(&name, "", environment, session_env, Force::None);
+            let run = self.oauth_token_with_vars(
+                &name,
+                "",
+                environment,
+                session_env,
+                &collection_vars,
+                Force::None,
+            );
             match &run.result {
                 Ok(token) => {
                     push_token_vars(&mut token_vars, &name, token);
@@ -367,29 +465,34 @@ impl Runner {
                         finished_at: SystemTime::now(),
                         oauth: Some(run),
                         oauth_more,
+                        persisted_env_changes: Vec::new(),
                     };
                 }
             }
         }
 
-        // 1. Pre script, skipped if empty.
-        let mut working_request = request.clone();
+        // 1. Pre scripts (outermost collection -> innermost collection -> request), skipping empty.
         let mut request_vars: Vec<KeyValue> = Vec::new();
-        if !request.pre_script.trim().is_empty() {
+        for script in collections
+            .iter()
+            .map(|collection| collection.pre_script.as_str())
+            .chain(std::iter::once(request.pre_script.as_str()))
+            .filter(|script| !script.trim().is_empty())
+        {
             let ctx = PreContext {
                 request: to_script_request(&working_request),
-                vars: Vec::new(),
-                env: session_env.merged_with(environment),
+                vars: request_vars.clone(),
+                env: session_env.merged_with_collections(environment, &collection_vars),
             };
             let started = Instant::now();
-            let outcome = self.engine.run_pre(&request.pre_script, ctx);
+            let outcome = self.engine.run_pre(script, ctx);
             log::trace!(
                 "pre-request script ran in {} us",
                 started.elapsed().as_micros()
             );
             match outcome {
                 Err(error) => {
-                    // An uncaught exception in a pre script aborts the run: nothing is sent.
+                    // An uncaught exception in any pre script aborts the run: nothing is sent.
                     return RunResult {
                         resolved_request: None,
                         response: None,
@@ -402,12 +505,19 @@ impl Runner {
                         finished_at: SystemTime::now(),
                         oauth,
                         oauth_more,
+                        persisted_env_changes,
                     };
                 }
                 Ok(outcome) => {
                     working_request = apply_script_request(&working_request, outcome.request);
                     request_vars = outcome.vars;
                     session_env.apply(&outcome.env_changes);
+                    persisted_env_changes.extend(
+                        outcome
+                            .env_changes
+                            .into_iter()
+                            .filter(|change| change.scope().is_persisted()),
+                    );
                     console.extend(outcome.console);
                     tests.extend(outcome.tests);
                 }
@@ -423,6 +533,7 @@ impl Runner {
         let scope = VarScope {
             request_vars: &request_vars,
             session_env: session_env.as_slice(),
+            collection_vars: &collection_vars,
             environment: &environment.variables,
         };
         let started = Instant::now();
@@ -458,20 +569,26 @@ impl Runner {
                     finished_at: SystemTime::now(),
                     oauth,
                     oauth_more,
+                    persisted_env_changes,
                 };
             }
         };
 
-        // 4. Post script, skipped if empty.
-        if !request.post_script.trim().is_empty() {
+        // 4. Post scripts (outermost collection -> innermost collection -> request), skipping empty.
+        for script in collections
+            .iter()
+            .map(|collection| collection.post_script.as_str())
+            .chain(std::iter::once(request.post_script.as_str()))
+            .filter(|script| !script.trim().is_empty())
+        {
             let ctx = PostContext {
                 request: resolved_to_script_request(&resolved),
                 response: to_script_response(&response),
-                vars: request_vars,
-                env: session_env.merged_with(environment),
+                vars: request_vars.clone(),
+                env: session_env.merged_with_collections(environment, &collection_vars),
             };
             let started = Instant::now();
-            let outcome = self.engine.run_post(&request.post_script, ctx);
+            let outcome = self.engine.run_post(script, ctx);
             log::trace!(
                 "post-response script ran in {} us",
                 started.elapsed().as_micros()
@@ -493,16 +610,24 @@ impl Runner {
                         finished_at: SystemTime::now(),
                         oauth,
                         oauth_more,
+                        persisted_env_changes,
                     };
                 }
                 Ok(outcome) => {
                     apply_script_response(&mut response, outcome.response);
+                    request_vars = outcome.vars;
                     session_env.apply(&outcome.env_changes);
+                    persisted_env_changes.extend(
+                        outcome
+                            .env_changes
+                            .into_iter()
+                            .filter(|change| change.scope().is_persisted()),
+                    );
                     console.extend(outcome.console);
                     tests.extend(outcome.tests);
                     if let Some(script_error) = outcome.script_error {
-                        // A plain uncaught exception: the response is still shown, but the
-                        // failure is reported alongside whatever ran before it was thrown.
+                        // A plain uncaught exception: stop remaining post scripts, keep the
+                        // response and whatever console/tests ran before it was thrown.
                         return RunResult {
                             resolved_request: Some(resolved),
                             response: Some(response),
@@ -515,6 +640,7 @@ impl Runner {
                             finished_at: SystemTime::now(),
                             oauth,
                             oauth_more,
+                            persisted_env_changes,
                         };
                     }
                 }
@@ -533,6 +659,7 @@ impl Runner {
             finished_at: SystemTime::now(),
             oauth,
             oauth_more,
+            persisted_env_changes,
         }
     }
 }
@@ -565,7 +692,7 @@ fn oauth_token_profiles(request: &Request, vars: &VarScope) -> Vec<String> {
         Auth::Basic { username, password } => texts.extend([username.as_str(), password.as_str()]),
         Auth::Bearer { token } => texts.push(token),
         Auth::ApiKey { name, value, .. } => texts.extend([name.as_str(), value.as_str()]),
-        Auth::OAuth2 { .. } | Auth::None => {}
+        Auth::OAuth2 { .. } | Auth::None | Auth::Inherit => {}
     }
     match &request.body {
         postino_core::Body::Json(text)

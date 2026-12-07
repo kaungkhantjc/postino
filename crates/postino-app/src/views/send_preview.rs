@@ -44,6 +44,7 @@ struct PreviewKey {
     environment: Arc<Environment>,
     local_names: Arc<HashSet<String>>,
     session: SessionEnv,
+    collections_generation: u64,
 }
 
 /// The last preview built, with what it was built from.
@@ -68,12 +69,19 @@ impl AppView {
             && Arc::ptr_eq(&key.environment, &state.environment)
             && Arc::ptr_eq(&key.local_names, &state.environment_local_names)
             && key.session == state.session_env
+            && key.collections_generation == state.collections_generation
         {
             return Some(preview.clone());
         }
         let started = std::time::Instant::now();
-        let preview = Rc::new(send_preview::build(
+        let collections: Vec<postino_core::CollectionSettings> = state
+            .collection_chain(tab_id)
+            .into_iter()
+            .map(|(_, settings)| settings)
+            .collect();
+        let preview = Rc::new(send_preview::build_with_collections(
             request,
+            &collections,
             state.active_environment.as_deref(),
             &state.environment,
             &state.environment_local_names,
@@ -90,6 +98,7 @@ impl AppView {
             environment: state.environment.clone(),
             local_names: state.environment_local_names.clone(),
             session: state.session_env.clone(),
+            collections_generation: state.collections_generation,
         };
         self.send_preview.built = Some((key, preview.clone()));
         Some(preview)
@@ -342,6 +351,7 @@ fn render_variables(preview: &SendPreview, mono: &SharedString, cx: &App) -> Any
         };
         let source = match &variable.source {
             PreviewSource::File(file) => file.clone(),
+            PreviewSource::Collection => t!("response.preview.source_collection").into_owned(),
             PreviewSource::Session => t!("response.preview.source_session").into_owned(),
             PreviewSource::PreScript => t!("response.preview.source_script").into_owned(),
             PreviewSource::NotInFiles { base, local } => t!(

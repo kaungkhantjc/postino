@@ -305,6 +305,11 @@ _version: 2
   es: "esta sesión"
   gl: "esta sesión"
   it: "questa sessione"
+"response.preview.source_collection":
+  en: "collection"
+  es: "colección"
+  gl: "colección"
+  it: "raccolta"
 "response.preview.source_script":
   en: "pre-request script"
   es: "script previo"

@@ -87,9 +87,14 @@ impl AppView {
             .tabs
             .unsaved_among(&ids)
             .into_iter()
-            .map(|tab| match tab.environment() {
-                Some(edit) => state::env_edit::status_path(&edit.name).into(),
-                None => tab.id.clone().into(),
+            .map(|tab| {
+                if let Some(edit) = tab.environment() {
+                    state::env_edit::status_path(&edit.name).into()
+                } else if let Some(edit) = tab.collection() {
+                    state::collection_edit::status_path(&edit.folder_id).into()
+                } else {
+                    tab.id.clone().into()
+                }
             })
             .collect();
         if unsaved.is_empty() {

@@ -268,48 +268,61 @@ pub fn env_command(args: &EnvArgs) -> u8 {
 
 /// Runs `postino snippet` and returns its exit code.
 pub fn snippet_command(args: &SnippetArgs) -> u8 {
-    let result = (|| -> Result<String, CliError> {
-        let file = context::absolute(&args.file);
-        if !file.is_file() {
-            return Err(CliError::file(format!(
-                "{}: no such file",
-                args.file.display()
-            )));
-        }
-        let start = file
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(context::current_dir);
-        let workspace = context::open_workspace(&args.common, WorkspaceLookup::OrFolder(start))?
-            .ok_or_else(|| CliError::file("no workspace"))?;
-        let id = crate::run::id_of(workspace.root(), &file)?;
-        let request = workspace
-            .load_request(&id)
-            .map_err(|error| CliError::file(format!("{}: {error}", args.file.display())))?;
-        let environment = context::environment(&args.common, Some(&workspace))?;
-        // The console keeps no token between runs: an OAuth 2.0 auth shows a placeholder (#269).
-        let request = context::oauth_config(Some(&workspace))?
-            .with_snippet_token(&request, &environment.name);
-        let preview = postino_runner::preview(&request, &environment, &SessionEnv::new());
-        for unknown in &preview.unknown_variables {
-            eprintln!(
-                "{}",
-                Style::stderr(args.common.no_color)
-                    .yellow(&format!("! unknown variable {{{{{}}}}}", unknown.name))
+    let result =
+        (|| -> Result<String, CliError> {
+            let file = context::absolute(&args.file);
+            if !file.is_file() {
+                return Err(CliError::file(format!(
+                    "{}: no such file",
+                    args.file.display()
+                )));
+            }
+            let start = file
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(context::current_dir);
+            let workspace =
+                context::open_workspace(&args.common, WorkspaceLookup::OrFolder(start))?
+                    .ok_or_else(|| CliError::file("no workspace"))?;
+            let id = crate::run::id_of(workspace.root(), &file)?;
+            let request = workspace
+                .load_request(&id)
+                .map_err(|error| CliError::file(format!("{}: {error}", args.file.display())))?;
+            let collections: Vec<postino_core::CollectionSettings> = workspace
+                .collection_chain(&id)
+                .map_err(|error| CliError::file(format!("{}: {error}", args.file.display())))?
+                .into_iter()
+                .map(|(_, settings)| settings)
+                .collect();
+            let environment = context::environment(&args.common, Some(&workspace))?;
+            // The console keeps no token between runs: an OAuth 2.0 auth shows a placeholder (#269).
+            let request = context::oauth_config(Some(&workspace))?
+                .with_snippet_token_with_collections(&request, &collections, &environment.name);
+            let preview = postino_runner::preview_with_collections(
+                &request,
+                &collections,
+                &environment,
+                &SessionEnv::new(),
             );
-        }
-        let language = match args.lang {
-            SnippetLang::Curl => SnippetLanguage::Curl,
-            SnippetLang::Fetch => SnippetLanguage::JsFetch,
-            SnippetLang::Python => SnippetLanguage::PythonRequests,
-            SnippetLang::Postino => SnippetLanguage::PostinoCli,
-        };
-        let mut text = render_snippet(&preview.resolved, language);
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        Ok(text)
-    })();
+            for unknown in &preview.unknown_variables {
+                eprintln!(
+                    "{}",
+                    Style::stderr(args.common.no_color)
+                        .yellow(&format!("! unknown variable {{{{{}}}}}", unknown.name))
+                );
+            }
+            let language = match args.lang {
+                SnippetLang::Curl => SnippetLanguage::Curl,
+                SnippetLang::Fetch => SnippetLanguage::JsFetch,
+                SnippetLang::Python => SnippetLanguage::PythonRequests,
+                SnippetLang::Postino => SnippetLanguage::PostinoCli,
+            };
+            let mut text = render_snippet(&preview.resolved, language);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            Ok(text)
+        })();
     print_or_fail(result, args.common.no_color)
 }
 

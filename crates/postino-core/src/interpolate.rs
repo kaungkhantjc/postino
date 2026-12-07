@@ -3,41 +3,48 @@
 use crate::functions::{self, Arg, FunctionError};
 use crate::key_value::KeyValue;
 
-/// The three layers of variables looked up when resolving a `{{name}}` marker, first hit wins:
+/// The four layers of variables looked up when resolving a `{{name}}` marker, first hit wins:
 ///
 /// 1. `request_vars`, set by the pre script for this execution only;
 /// 2. `session_env`, runtime overrides set by scripts, kept for the app session;
-/// 3. `environment`, the active environment (`.local.env` merged over `.env`).
+/// 3. `collection_vars`, merged variables from enclosing `.collection.postino` files;
+/// 4. `environment`, the active environment (`.local.env` merged over `.env`).
 ///
 /// Entries with `enabled: false` are skipped, as if they were not present.
 ///
-/// A value from `environment` may hold `{{ }}` markers of its own, such as
+/// A value from `collection_vars` or `environment` may hold `{{ }}` markers of its own, such as
 /// `api_url = {{base_url}}/v2` (#301): [`interpolate`] expands them, looking the names up in all
-/// three layers. Values set by scripts are data and are never expanded.
+/// four layers. Values set by scripts are data and are never expanded.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VarScope<'a> {
     /// Variables set by the pre script (`vars.set`), highest priority.
     pub request_vars: &'a [KeyValue],
     /// Session overrides set by scripts (`env.set`), second priority.
     pub session_env: &'a [KeyValue],
+    /// Variables from enclosing collection settings, third priority.
+    pub collection_vars: &'a [KeyValue],
     /// The active environment, lowest priority.
     pub environment: &'a [KeyValue],
 }
 
 impl<'a> VarScope<'a> {
-    /// Looks up `name` across the three layers, first hit wins. Returns `None` if no enabled
-    /// entry with this key exists in any layer.
+    /// Looks up `name` across all layers, first hit wins. Returns `None` if no enabled entry with
+    /// this key exists in any layer.
     pub fn lookup(&self, name: &str) -> Option<&'a str> {
         self.lookup_layer(name).map(|(value, _)| value)
     }
 
-    /// [`Self::lookup`], and whether the value came from the environment layer, the only one
-    /// whose values are expanded.
+    /// [`Self::lookup`], and whether the value came from a static layer (`collection_vars` or
+    /// `environment`) whose own `{{ }}` markers are expanded.
     fn lookup_layer(&self, name: &str) -> Option<(&'a str, bool)> {
         Self::lookup_in(self.request_vars, name)
             .or_else(|| Self::lookup_in(self.session_env, name))
             .map(|value| (value, false))
-            .or_else(|| Self::lookup_in(self.environment, name).map(|value| (value, true)))
+            .or_else(|| {
+                Self::lookup_in(self.collection_vars, name)
+                    .or_else(|| Self::lookup_in(self.environment, name))
+                    .map(|value| (value, true))
+            })
     }
 
     /// Looks up `name` in a single layer, ignoring disabled entries.
@@ -441,9 +448,8 @@ mod tests {
 
     fn scope<'a>(vars: &'a [KeyValue]) -> VarScope<'a> {
         VarScope {
-            request_vars: &[],
-            session_env: &[],
             environment: vars,
+            ..VarScope::default()
         }
     }
 
@@ -468,9 +474,9 @@ mod tests {
         ];
         let session_env = [KeyValue::new("base_url", "http://localhost:8080")];
         let scope = VarScope {
-            request_vars: &[],
             session_env: &session_env,
             environment: &environment,
+            ..VarScope::default()
         };
         assert_eq!(
             interpolate("{{api_url}}", &scope).text,
@@ -484,8 +490,8 @@ mod tests {
         let request_vars = [KeyValue::new("template", "Hi {{x}}")];
         let scope = VarScope {
             request_vars: &request_vars,
-            session_env: &[],
             environment: &environment,
+            ..VarScope::default()
         };
         let result = interpolate("{{template}}", &scope);
         assert_eq!(result.text, "Hi {{x}}");
@@ -568,6 +574,7 @@ mod tests {
             request_vars: &request_vars,
             session_env: &session_env,
             environment: &environment,
+            ..VarScope::default()
         };
         assert_eq!(interpolate("{{id}}", &scope).text, "from-request");
     }
@@ -577,9 +584,9 @@ mod tests {
         let session_env = [KeyValue::new("id", "from-session")];
         let environment = [KeyValue::new("id", "from-environment")];
         let scope = VarScope {
-            request_vars: &[],
             session_env: &session_env,
             environment: &environment,
+            ..VarScope::default()
         };
         assert_eq!(interpolate("{{id}}", &scope).text, "from-session");
     }
@@ -591,8 +598,8 @@ mod tests {
         let environment = [KeyValue::new("id", "from-environment")];
         let scope = VarScope {
             request_vars: &request_vars,
-            session_env: &[],
             environment: &environment,
+            ..VarScope::default()
         };
         assert_eq!(interpolate("{{id}}", &scope).text, "from-environment");
     }
@@ -603,9 +610,9 @@ mod tests {
         let session_env = [KeyValue::new("outer", "{{inner}}")];
         let environment = [KeyValue::new("inner", "leaked")];
         let scope = VarScope {
-            request_vars: &[],
             session_env: &session_env,
             environment: &environment,
+            ..VarScope::default()
         };
         let result = interpolate("{{outer}}", &scope);
         assert_eq!(result.text, "{{inner}}");
@@ -771,8 +778,7 @@ mod tests {
         ];
         let scope = VarScope {
             request_vars: &request_vars,
-            session_env: &[],
-            environment: &[],
+            ..VarScope::default()
         };
         assert_eq!(
             interpolate("X {{ oauthToken(\"acme-sso\") }}", &scope).text,
@@ -804,5 +810,52 @@ mod tests {
         );
         // An environment variable can never be mistaken for a token.
         assert!(oauth_token_variable("a", "access_token").starts_with('\u{1}'));
+    }
+
+    #[test]
+    fn collection_vars_sit_between_session_env_and_environment() {
+        let request_vars = [KeyValue::new("a", "from-request")];
+        let session_env = [
+            KeyValue::new("a", "from-session"),
+            KeyValue::new("b", "from-session"),
+        ];
+        let mut disabled_col = KeyValue::new("d", "disabled-collection");
+        disabled_col.enabled = false;
+        let collection_vars = [
+            KeyValue::new("a", "from-collection"),
+            KeyValue::new("b", "from-collection"),
+            KeyValue::new("c", "from-collection"),
+            disabled_col,
+        ];
+        let environment = [
+            KeyValue::new("a", "from-env"),
+            KeyValue::new("b", "from-env"),
+            KeyValue::new("c", "from-env"),
+            KeyValue::new("d", "from-env"),
+        ];
+        let scope = VarScope {
+            request_vars: &request_vars,
+            session_env: &session_env,
+            collection_vars: &collection_vars,
+            environment: &environment,
+        };
+        assert_eq!(
+            interpolate("{{a}}|{{b}}|{{c}}|{{d}}", &scope).text,
+            "from-request|from-session|from-collection|from-env"
+        );
+    }
+
+    #[test]
+    fn a_collection_var_expands_markers_from_other_layers() {
+        let collection_vars = [KeyValue::new("usersUrl", "{{baseUrl}}/users")];
+        let environment = [KeyValue::new("baseUrl", "https://api.example.com")];
+        let scope = VarScope {
+            collection_vars: &collection_vars,
+            environment: &environment,
+            ..VarScope::default()
+        };
+        let result = interpolate("{{usersUrl}}", &scope);
+        assert_eq!(result.text, "https://api.example.com/users");
+        assert!(result.warnings.is_empty());
     }
 }

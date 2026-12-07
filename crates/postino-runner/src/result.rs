@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use postino_core::{ConsoleLine, ResolvedRequest, Response, TemplateWarning, TestResult};
 use postino_http::HttpError;
 use postino_oauth::OAuthRun;
-use postino_script::ScriptError;
+use postino_script::{EnvChange, ScriptError};
 
 /// The complete outcome of running a request through [`crate::Runner::run`].
 ///
@@ -42,6 +42,10 @@ pub struct RunResult {
     pub oauth: Option<OAuthRun>,
     /// The tokens of the other profiles `oauthToken()` calls name, in order.
     pub oauth_more: Vec<OAuthRun>,
+    /// Persisted environment changes (`Local` or `Env` scope) made by pre and post scripts,
+    /// in order. Callers with a workspace apply these to disk; `postino-runner` itself does no
+    /// workspace file IO.
+    pub persisted_env_changes: Vec<EnvChange>,
 }
 
 /// The pipeline stage that stopped a run from completing normally.
