@@ -1,10 +1,12 @@
 # Scripting
 
 `.postino` requests can carry two small JavaScript sections, `::: pre` (runs before the request
-is sent) and `::: post` (runs after the response is received). Both run on QuickJS, through
-`rquickjs`, inside a sandbox with no access to the network, the filesystem, timers or anything
-else on the host machine. This document describes the API exactly as implemented in
-`crates/postino-script/src/prelude.js` and `crates/postino-script/src/quickjs_engine.rs`.
+is sent) and `::: post` (runs after the response is received). By default both run on QuickJS,
+through `rquickjs`, inside a sandbox with no access to the network, the filesystem, timers or
+anything else on the host machine. An optional local Bun runtime (`BunScriptEngine`) runs scripts
+in a persistent warm `bun` subprocess in the workspace root so scripts can use `require()`,
+top-level `await`, and workspace `node_modules`. Both engines share the same API via
+`crates/postino-script/src/prelude.js`.
 
 For the built-in `{{ }}` template functions available in URLs, headers and bodies without
 writing a script at all, see `docs/format.md`, §10; every `util.*` function below is the exact
@@ -144,15 +146,28 @@ through the exact same Rust dispatcher (`postino_core::functions::call`).
   *not* discard anything: the response that was already received is still shown, along with
   whatever `test()`/`console.*` calls ran before the exception was thrown; the exception itself is
   reported alongside it as the run's failure.
-- **Limits:** 32 MiB of QuickJS memory and 5 seconds of wall-clock time per script run (`pre` and
-  `post` are each their own budget). Exceeding either one is reported as a script error; it never
-  crashes the app.
-- **Isolation:** the sandbox has no module loader, no `fetch`, no timers (`setTimeout` etc.), no
-  `require`/`import`, and no other host access. The only things available beyond standard
-  ECMAScript are the globals documented above.
-- **A fresh runtime per run.** Every single call to run a `pre` or `post` script creates a brand
-  new QuickJS `Runtime` and `Context` and tears it down afterward. Nothing (`globalThis` included)
-  leaks from one script run into the next, even across two runs of the exact same request.
+- **Limits:** 32 MiB of QuickJS memory and a configurable wall-clock timeout per script run
+  (`script_timeout_secs`, default 5 seconds, range 1 to 120; `pre` and `post` are each their own
+  budget). Exceeding either one is reported as a script error; it never crashes the app.
+- **Isolation (QuickJS):** the default QuickJS sandbox has no module loader, no `fetch`, no timers
+  (`setTimeout` etc.), no `require`/`import`, and no other host access. The only things available
+  beyond standard ECMAScript are the globals documented above. Every single call creates a fresh
+  QuickJS `Runtime` and `Context` and tears it down afterward so nothing leaks between runs.
+- **Local Bun runtime (`BunScriptEngine`):** when `script_runtime = "bun"` is selected,
+  `BunScriptEngine` spawns one persistent warm `bun` subprocess per workspace root (`current_dir`
+  set to the workspace root so `package.json` and `node_modules` resolve natively) and reuses it
+  across runs. Scripts are evaluated with `AsyncFunction` (allowing `require()` and top-level
+  `await`) and run unsandboxed with full local workspace access.
+  - **IPC & binary safety:** Rust binds an authenticated `127.0.0.1:0` TCP listener using a
+    random per-session token (`POSTINO_IPC_TOKEN`) and exchanges length-prefixed frames
+    (`[meta_json][raw_body_bytes]`). `stdout` and `stderr` are nulled so `console.*` or raw
+    `process.stdout.write` calls never corrupt framing, and `res.bodyBytes` / `res.setBody` pass
+    raw bytes without base64 or UTF-8 conversion.
+  - **Process lifecycle:** `stdin` is kept piped from Rust to Bun solely as a parent-liveness
+    signal (the worker exits immediately on `stdin` EOF/close), `Drop` kills and reaps the child
+    on shutdown, `--no-install` disables background auto-installs for missing packages, and
+    `CREATE_NO_WINDOW` (`0x0800_0000`) prevents a console window on Windows. If a script exceeds
+    `script_timeout_secs` or crashes, the worker is killed, reaped, and respawned on the next run.
 - An empty `::: pre` or `::: post` section (or a section that is entirely whitespace) is skipped
   without starting the engine at all; the request/vars pass through unchanged.
 

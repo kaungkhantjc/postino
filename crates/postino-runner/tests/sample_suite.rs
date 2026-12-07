@@ -133,7 +133,7 @@ fn runner(invalid_certificates: InvalidCertificates) -> Runner {
         .expect("sample project.toml")
         .oauth_profiles();
     Runner::new(
-        Arc::new(QuickJsEngine),
+        Arc::new(QuickJsEngine::new()),
         SendOptions {
             invalid_certificates,
             ..SendOptions::default()

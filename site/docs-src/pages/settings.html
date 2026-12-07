@@ -46,6 +46,17 @@ description: Every Postino setting: language, theme, fonts, the What's new tab, 
 <h3 id="responses">Responses</h3>
 <p><strong>Maximum size</strong> is the biggest response body Postino reads: 10, 20 (default), 50, 100 or 200 MB, where 1 MB is 1,000,000 bytes. A bigger response fails with an error that names the limit. A big response uses about 30 times its size in memory while it is shown, so raise the limit only as much as you need. In <code>settings.toml</code> you can set any value from 1 to 1000.</p>
 
+<h3 id="scripts">Scripts</h3>
+<p><strong>Script runtime</strong> chooses which JavaScript engine runs <code>::: pre</code> and <code>::: post</code> scripts:</p>
+<div class="table"><table>
+    <thead><tr><th>Option</th><th>Behavior</th></tr></thead>
+    <tbody>
+        <tr><td>QuickJS (default)</td><td>Runs scripts in a built-in sandbox with a 32 MiB memory limit and no network, filesystem, timers or module loader.</td></tr>
+        <tr><td>Bun (local)</td><td>Runs scripts in a persistent local <code>bun</code> worker in your workspace folder, using your workspace's <code>package.json</code> and <code>node_modules</code>. Requires <code>bun</code> in <code>PATH</code>. Scripts run unsandboxed with local workspace access.</td></tr>
+    </tbody>
+</table></div>
+<p><strong>Script timeout</strong> sets the maximum time (1 to 120 seconds, default 5 s) a pre or post script may run before it is stopped.</p>
+
 <h2 id="git">Git</h2>
 <p>The settings of the <a href="git.html">Git integration</a>.</p>
 <h3>Git executable</h3>
@@ -106,6 +117,8 @@ json_indent = 2                       # 2 or 4
 invalid_tls_certificates = "warn"     # warn, reject, accept
 system_tls_certificates = true        # false: only the bundled Mozilla roots
 max_response_mb = 20                  # 1 to 1000
+script_runtime = "quickjs"            # quickjs or bun
+script_timeout_secs = 5               # 1 to 120
 log_level = "info"                    # off, error, warn, info, debug, trace
 check_updates = true                  # only used by builds with an updater
 show_whats_new = true                 # open the What's new tab once after an update

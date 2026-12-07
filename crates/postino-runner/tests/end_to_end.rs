@@ -41,7 +41,7 @@ where
 /// A bare, enabled [`Runner`] backed by the real `QuickJsEngine`, sending with default
 /// [`SendOptions`].
 fn runner() -> Runner {
-    Runner::new(Arc::new(QuickJsEngine), SendOptions::default())
+    Runner::new(Arc::new(QuickJsEngine::new()), SendOptions::default())
 }
 
 /// Whether `value` has the shape of a UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, hex digits

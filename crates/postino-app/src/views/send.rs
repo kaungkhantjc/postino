@@ -74,7 +74,7 @@ impl AppView {
         let sending_tab = tab.id.clone();
         let tab_id = tab.id.clone();
         let environment = self.active_environment();
-        let engine = self.script_engine.clone();
+        let engine = self.state.script_engine();
         let options = self.send_options.clone();
         let base_dir = self
             .state

@@ -64,13 +64,25 @@ pub mod workspace_log;
 pub use tabs::{CloseScope, TabKind, TabsState};
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use postino_core::Environment;
-use postino_runner::SessionEnv;
+use postino_runner::{ScriptEngine, SessionEnv};
+use postino_script::ScriptRuntime;
 use postino_workspace::Workspace;
 
 use settings::Settings;
+
+/// Cache key for the active [`ScriptEngine`]: invalidated when the workspace root, configured
+/// runtime, or timeout changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScriptEngineKey {
+    workspace_root: Option<PathBuf>,
+    runtime: ScriptRuntime,
+    timeout_secs: u64,
+}
 
 /// Everything the app remembers about the current session.
 #[derive(Default)]
@@ -105,6 +117,10 @@ pub struct AppState {
     /// The OAuth 2.0 profiles of the workspace's `project.toml` (#225), sorted by name. Read when
     /// the workspace opens and after Postino writes the file, never in render.
     pub oauth_profiles: Arc<Vec<postino_core::OAuthProfile>>,
+    /// Cached warm [`ScriptEngine`] for the active workspace, runtime, and timeout. Reused across
+    /// requests and load tests; dropped immediately when the workspace, runtime, or timeout changes
+    /// or when the app exits.
+    pub(crate) script_engine_cache: Option<(ScriptEngineKey, Arc<dyn ScriptEngine>)>,
 }
 
 impl AppState {
@@ -127,6 +143,52 @@ impl AppState {
         self.session_env = SessionEnv::new();
         self.env_colors = env_color::EnvColors::default();
         self.reload_oauth_profiles();
+        self.refresh_script_engine();
+    }
+
+    fn script_engine_key(&self) -> ScriptEngineKey {
+        ScriptEngineKey {
+            workspace_root: self
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.root().to_path_buf()),
+            runtime: self.settings.script_runtime,
+            timeout_secs: self.settings.script_timeout_secs,
+        }
+    }
+
+    /// Drops the cached [`ScriptEngine`] if the workspace, runtime, or timeout changed so an old
+    /// warm worker is stopped immediately rather than waiting for the next request.
+    pub fn refresh_script_engine(&mut self) {
+        let key = self.script_engine_key();
+        if self
+            .script_engine_cache
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached != key)
+        {
+            self.script_engine_cache = None;
+        }
+    }
+
+    /// Returns the cached [`ScriptEngine`] for the active workspace, runtime, and timeout,
+    /// creating and caching one if needed so a warm Bun worker is reused across requests and load
+    /// tests.
+    pub fn script_engine(&mut self) -> Arc<dyn ScriptEngine> {
+        let key = self.script_engine_key();
+        if let Some((cached_key, engine)) = &self.script_engine_cache
+            && *cached_key == key
+        {
+            return Arc::clone(engine);
+        }
+        // Drop any stale engine first so an old worker shuts down before creating a new one.
+        self.script_engine_cache = None;
+        let engine = postino_script::build_engine(
+            key.runtime,
+            key.workspace_root.as_deref(),
+            Duration::from_secs(key.timeout_secs),
+        );
+        self.script_engine_cache = Some((key, Arc::clone(&engine)));
+        engine
     }
 
     /// Reads the OAuth profiles from `project.toml` again. A file that cannot be read leaves no
@@ -295,5 +357,42 @@ mod tests {
         state.set_workspace(Workspace::open(other.path()).expect("open"));
 
         assert!(state.environment.variables.is_empty());
+    }
+
+    #[test]
+    fn script_engine_cache_reuses_and_invalidates_on_workspace_runtime_or_timeout_change() {
+        let ws1 = tempfile::tempdir().expect("ws1");
+        let ws2 = tempfile::tempdir().expect("ws2");
+        let mut state = AppState::new();
+        state.set_workspace(Workspace::open(ws1.path()).expect("open ws1"));
+
+        let e1 = state.script_engine();
+        let e2 = state.script_engine();
+        assert!(Arc::ptr_eq(&e1, &e2), "same key must reuse cached engine");
+
+        state.settings.script_timeout_secs = 15;
+        state.refresh_script_engine();
+        let e3 = state.script_engine();
+        assert!(
+            !Arc::ptr_eq(&e2, &e3),
+            "changing timeout must recreate engine"
+        );
+
+        state.settings.script_runtime = ScriptRuntime::Bun;
+        state.refresh_script_engine();
+        let e4 = state.script_engine();
+        let e5 = state.script_engine();
+        assert!(
+            !Arc::ptr_eq(&e3, &e4),
+            "changing runtime must recreate engine"
+        );
+        assert!(Arc::ptr_eq(&e4, &e5), "Bun engine must stay cached");
+
+        state.set_workspace(Workspace::open(ws2.path()).expect("open ws2"));
+        let e6 = state.script_engine();
+        assert!(
+            !Arc::ptr_eq(&e5, &e6),
+            "switching workspace must recreate engine"
+        );
     }
 }

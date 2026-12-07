@@ -16,7 +16,7 @@ use postino_script::QuickJsEngine;
 use pretty_assertions::assert_eq;
 
 fn runner(profile: OAuthProfile) -> Runner {
-    Runner::new(Arc::new(QuickJsEngine), SendOptions::default()).with_oauth(OAuthConfig {
+    Runner::new(Arc::new(QuickJsEngine::new()), SendOptions::default()).with_oauth(OAuthConfig {
         workspace: "ws-000000".into(),
         profiles: Arc::new(vec![profile]),
         store: Arc::new(MemoryStore::default()),

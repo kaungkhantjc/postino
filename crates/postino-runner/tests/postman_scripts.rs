@@ -81,7 +81,7 @@ fn converted_scripts_run_in_the_sandbox() {
         variables: vec![KeyValue::new("baseUrl", server.url())],
     };
     let mut session = SessionEnv::new();
-    let runner = Runner::new(Arc::new(QuickJsEngine), SendOptions::default());
+    let runner = Runner::new(Arc::new(QuickJsEngine::new()), SendOptions::default());
     let result = runner.run(request, &environment, &mut session);
 
     assert!(result.failed_stage.is_none(), "{:?}", result.failed_stage);

@@ -1194,9 +1194,22 @@ mod tests {
         assert!(pre("res.|").is_empty());
         assert_eq!(
             post("res.|"),
-            ["status", "headers", "body", "json", "timeMs", "size"]
+            [
+                "status",
+                "headers",
+                "body",
+                "bodyBytes",
+                "setBody",
+                "setHeader",
+                "json",
+                "timeMs",
+                "size"
+            ]
         );
-        assert_eq!(post("res.t|"), ["timeMs", "status"]);
+        assert_eq!(
+            post("res.t|"),
+            ["timeMs", "status", "bodyBytes", "setBody", "setHeader"]
+        );
     }
 
     #[test]

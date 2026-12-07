@@ -17,7 +17,7 @@ use telaio_ui::components::{
 
 use crate::state;
 use crate::state::locale::LanguageChoice;
-use crate::state::settings::{InvalidTlsCertificates, LogLevel, Settings};
+use crate::state::settings::{InvalidTlsCertificates, LogLevel, ScriptRuntime, Settings};
 
 use super::AppView;
 
@@ -33,6 +33,7 @@ pub(super) struct SelectHandles {
     pub(super) json_indent: SettingsSelect,
     pub(super) tls: SettingsSelect,
     pub(super) max_response: SettingsSelect,
+    pub(super) script_runtime: SettingsSelect,
     pub(super) log_level: SettingsSelect,
     pub(super) git_executable: SettingsSelect,
 }
@@ -106,6 +107,19 @@ const GIT_AUTO_ID: &str = "";
 fn git_executable_id(path: Option<&Path>) -> String {
     path.map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| GIT_AUTO_ID.to_string())
+}
+
+fn script_runtime_options() -> Vec<SelectOption> {
+    ScriptRuntime::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, runtime)| {
+            SelectOption::new(
+                index_id(index),
+                state::settings::script_runtime_label(*runtime),
+            )
+        })
+        .collect()
 }
 
 fn log_level_options() -> Vec<SelectOption> {
@@ -243,6 +257,19 @@ impl SettingsSelects {
             window,
             cx,
         );
+        let script_runtime = create_select(
+            script_runtime_options(),
+            &index_id(script_runtime_index(settings.script_runtime)),
+            false,
+            |view, id, window, cx| {
+                if let Some(runtime) = from_index_id(&ScriptRuntime::ALL, id) {
+                    view.set_script_runtime(runtime, window, cx);
+                }
+            },
+            &mut subscriptions,
+            window,
+            cx,
+        );
         let log_level = create_select(
             log_level_options(),
             &index_id(log_level_index(settings.log_level)),
@@ -279,6 +306,7 @@ impl SettingsSelects {
                 json_indent,
                 tls,
                 max_response,
+                script_runtime,
                 log_level,
                 git_executable,
             },
@@ -308,6 +336,13 @@ impl SettingsSelects {
                 cx,
             );
             set_options(&handles.tls, tls_options(), false, window, cx);
+            set_options(
+                &handles.script_runtime,
+                script_runtime_options(),
+                false,
+                window,
+                cx,
+            );
             set_options(&handles.log_level, log_level_options(), false, window, cx);
             set_options(
                 &handles.ui_font,
@@ -372,6 +407,12 @@ impl SettingsSelects {
             cx,
         );
         pick(
+            &handles.script_runtime,
+            &index_id(script_runtime_index(settings.script_runtime)),
+            window,
+            cx,
+        );
+        pick(
             &handles.log_level,
             &index_id(log_level_index(settings.log_level)),
             window,
@@ -391,6 +432,13 @@ fn tls_index(choice: InvalidTlsCertificates) -> usize {
     InvalidTlsCertificates::ALL
         .iter()
         .position(|candidate| *candidate == choice)
+        .unwrap_or(0)
+}
+
+fn script_runtime_index(runtime: ScriptRuntime) -> usize {
+    ScriptRuntime::ALL
+        .iter()
+        .position(|candidate| *candidate == runtime)
         .unwrap_or(0)
 }
 

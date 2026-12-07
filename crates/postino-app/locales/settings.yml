@@ -495,3 +495,38 @@ _version: 2
   es: "Sin configurar"
   gl: "Sen configurar"
   it: "Non configurato"
+"settings.scripts.title":
+  en: "Scripts"
+  es: "Scripts"
+  gl: "Scripts"
+  it: "Script"
+"settings.scripts.runtime":
+  en: "Script runtime"
+  es: "Motor de scripts"
+  gl: "Motor de scripts"
+  it: "Runtime degli script"
+"settings.scripts.runtime_description":
+  en: "QuickJS runs in a built-in sandbox. Bun (local) uses your workspace's node_modules."
+  es: "QuickJS se ejecuta en un entorno aislado integrado. Bun (local) usa los node_modules de tu espacio de trabajo."
+  gl: "QuickJS execútase nun contorno illado integrado. Bun (local) usa os node_modules do teu espazo de traballo."
+  it: "QuickJS viene eseguito in una sandbox integrata. Bun (locale) usa i node_modules del tuo workspace."
+"settings.scripts.runtime_quickjs":
+  en: "QuickJS"
+  es: "QuickJS"
+  gl: "QuickJS"
+  it: "QuickJS"
+"settings.scripts.runtime_bun":
+  en: "Bun (local)"
+  es: "Bun (local)"
+  gl: "Bun (local)"
+  it: "Bun (locale)"
+"settings.scripts.timeout":
+  en: "Script timeout"
+  es: "Tiempo límite de scripts"
+  gl: "Tempo límite de scripts"
+  it: "Timeout degli script"
+"settings.scripts.timeout_description":
+  en: "Maximum time a pre or post script may run before it is stopped."
+  es: "Tiempo máximo que puede ejecutarse un script pre o post antes de detenerse."
+  gl: "Tempo máximo que pode executarse un script pre ou post antes de deterse."
+  it: "Tempo massimo di esecuzione di uno script pre o post prima di essere interrotto."

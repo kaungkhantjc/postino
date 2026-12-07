@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 postino-core = { path = "../postino-core" }
 rquickjs = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -18,3 +19,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+tempfile.workspace = true

@@ -19,6 +19,7 @@ postino-workspace = { path = "../postino-workspace" }
 postino-load = { path = "../postino-load" }
 clap = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
 dunce = { workspace = true }
 ratatui = { workspace = true }
 ctrlc = { workspace = true }

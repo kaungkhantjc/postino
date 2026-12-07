@@ -151,7 +151,7 @@ impl AppView {
         self.state.reload_environment();
         let environment = (*self.active_environment()).clone();
         let session_env = self.state.session_env.clone();
-        let engine = self.script_engine.clone();
+        let engine = self.state.script_engine();
         let options = self.send_options.clone();
         let base_dir = self
             .state

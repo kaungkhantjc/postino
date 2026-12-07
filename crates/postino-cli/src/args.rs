@@ -109,6 +109,24 @@ pub struct CommonArgs {
     pub no_color: bool,
 }
 
+/// Script runtime choice for `--script-runtime`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ScriptRuntimeArg {
+    /// Embedded QuickJS sandbox.
+    Quickjs,
+    /// Local warm Bun subprocess running in the workspace root.
+    Bun,
+}
+
+impl From<ScriptRuntimeArg> for postino_script::ScriptRuntime {
+    fn from(arg: ScriptRuntimeArg) -> Self {
+        match arg {
+            ScriptRuntimeArg::Quickjs => postino_script::ScriptRuntime::QuickJs,
+            ScriptRuntimeArg::Bun => postino_script::ScriptRuntime::Bun,
+        }
+    }
+}
+
 /// How requests are sent, the same settings as the app's.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SendArgs {
@@ -124,6 +142,9 @@ pub struct SendArgs {
     /// The proxy, such as http://proxy:3128 or socks5://localhost:1080.
     #[arg(long, value_name = "URL")]
     pub proxy: Option<String>,
+    /// Override the script runtime from settings.toml (quickjs or bun).
+    #[arg(long, value_enum)]
+    pub script_runtime: Option<ScriptRuntimeArg>,
 }
 
 /// The workspace options of the commands that send nothing.

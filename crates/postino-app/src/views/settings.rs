@@ -25,9 +25,10 @@ use telaio_ui::components::{
 
 use crate::state;
 use crate::state::locale::{self, LanguageChoice};
-use crate::state::number::format_decimal;
+use crate::state::number::{format_decimal, format_integer};
 use crate::state::settings::{
-    InvalidTlsCertificates, LogLevel, Settings, SettingsCategory, ThemeChoice,
+    InvalidTlsCertificates, LogLevel, SCRIPT_TIMEOUT_SECS_RANGE, ScriptRuntime, Settings,
+    SettingsCategory, ThemeChoice,
 };
 use crate::theme::metrics::RADIUS_MD;
 use crate::theme::{self, Palette, PaletteExt, PostinoColors as _};
@@ -76,6 +77,7 @@ impl AppView {
             self.state.settings.invalid_tls_certificates.to_http();
         self.send_options.system_certificates = self.state.settings.system_certificates;
         self.send_options.max_response_size = self.state.settings.max_response_bytes();
+        self.state.refresh_script_engine();
         log::info!("settings changed: {:?}", self.state.settings);
         state::settings::save_settings(&self.state.settings);
         self.sync_settings_selects(false, window, cx);
@@ -156,6 +158,26 @@ impl AppView {
 
     fn set_max_response_mb(&mut self, mb: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.state.settings.max_response_mb = mb;
+        self.apply_settings_live(window, cx);
+    }
+
+    /// Picks the JavaScript runtime used for `::: pre` and `::: post` scripts.
+    pub(super) fn set_script_runtime(
+        &mut self,
+        runtime: ScriptRuntime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.settings.script_runtime = runtime;
+        self.apply_settings_live(window, cx);
+    }
+
+    /// Sets the per-script execution timeout in seconds, clamped to [`SCRIPT_TIMEOUT_SECS_RANGE`].
+    fn set_script_timeout_secs(&mut self, secs: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.settings.script_timeout_secs = secs.clamp(
+            *SCRIPT_TIMEOUT_SECS_RANGE.start(),
+            *SCRIPT_TIMEOUT_SECS_RANGE.end(),
+        );
         self.apply_settings_live(window, cx);
     }
 
@@ -352,8 +374,9 @@ fn render_sections(
             render_editor_section(weak, palette, settings, selects, mono_font_family),
         ],
         SettingsCategory::Requests => vec![
-            render_tls_section(weak, palette, settings, &selects.tls),
+            render_tls_section(weak.clone(), palette, settings, &selects.tls),
             render_response_section(&selects.max_response),
+            render_scripts_section(weak, settings, &selects.script_runtime),
         ],
         SettingsCategory::Git => git
             .map(|pane| {
@@ -589,6 +612,43 @@ fn render_response_section(select: &SettingsSelect) -> AnyElement {
         .child(
             LabeledRow::new(t!("settings.response.max_size"), control)
                 .description(t!("settings.response.max_size_description")),
+        )
+        .into_any_element()
+}
+
+/// The "Scripts" section of the Requests pane: the script runtime and per-script timeout.
+fn render_scripts_section(
+    weak: WeakEntity<AppView>,
+    settings: &Settings,
+    runtime_select: &SettingsSelect,
+) -> AnyElement {
+    let runtime_control = render_select("settings-script-runtime", runtime_select, None);
+    let timeout_control = NumberStepper::new(
+        "settings-script-timeout",
+        settings.script_timeout_secs as f32,
+    )
+    .step(1.0)
+    .range(
+        *SCRIPT_TIMEOUT_SECS_RANGE.start() as f32,
+        *SCRIPT_TIMEOUT_SECS_RANGE.end() as f32,
+    )
+    .format(|value| format!("{} s", format_integer(value.round().max(1.0) as u64)))
+    .on_change(move |secs, window, cx| {
+        let _ = weak.update(cx, |view, cx| {
+            view.set_script_timeout_secs(secs.round().max(1.0) as u64, window, cx)
+        });
+    });
+
+    v_flex()
+        .gap(px(14.0))
+        .child(SectionHeading::new(t!("settings.scripts.title")))
+        .child(
+            LabeledRow::new(t!("settings.scripts.runtime"), runtime_control)
+                .description(t!("settings.scripts.runtime_description")),
+        )
+        .child(
+            LabeledRow::new(t!("settings.scripts.timeout"), timeout_control)
+                .description(t!("settings.scripts.timeout_description")),
         )
         .into_any_element()
 }

@@ -22,8 +22,7 @@ use rust_i18n::t;
 
 use postino_core::Body;
 use postino_format::snippet::SnippetLanguage;
-use postino_runner::{RunResult, ScriptEngine, SendOptions};
-use postino_script::QuickJsEngine;
+use postino_runner::{RunResult, SendOptions};
 use postino_workspace::{Workspace, WorkspaceError};
 
 use crate::actions::{
@@ -157,10 +156,6 @@ pub struct AppView {
     /// Set when an arrow key moved the tree's selection: the selected row scrolls into view at
     /// its next prepaint.
     pub(crate) console_reveal: std::rc::Rc<std::cell::Cell<bool>>,
-    /// The script engine every send uses. `Arc` so it is cheap to clone into each background
-    /// send task; `QuickJsEngine` needs no per-run state, a fresh QuickJS runtime is created for
-    /// every script run (see `postino-script`).
-    pub(crate) script_engine: Arc<dyn ScriptEngine>,
     /// The options every send and load test run uses (timeout, redirects, TLS verification). The
     /// invalid TLS certificate mode comes from Settings, "Requests"; the rest are the defaults.
     pub(crate) send_options: SendOptions,
@@ -434,7 +429,6 @@ impl AppView {
             console_filter_input,
             console_tree_focus: cx.focus_handle(),
             console_reveal: Default::default(),
-            script_engine: Arc::new(QuickJsEngine),
             send_options,
             settings_category: SettingsCategory::default(),
             settings_selects: None,

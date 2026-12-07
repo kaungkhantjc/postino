@@ -327,8 +327,9 @@ impl AppView {
         self.state.reload_environment();
         let environment = self.active_environment();
         let session = self.state.session_env.clone();
-        let runner = Runner::new(self.script_engine.clone(), self.send_options.clone())
-            .with_oauth(self.oauth_config(tab_id));
+        let engine = self.state.script_engine();
+        let runner =
+            Runner::new(engine, self.send_options.clone()).with_oauth(self.oauth_config(tab_id));
         self.oauth.card_error = None;
         let started = Instant::now();
         let task = cx.spawn(async move |this, cx| {

@@ -79,7 +79,7 @@ Postino 0.2.0
         <tr><td><code>--no-color</code></td><td>Never prints colors. Colors are only printed to a terminal, and the <code>NO_COLOR</code> environment variable turns them off too.</td></tr>
     </tbody>
 </table></div>
-<p>The commands that send requests also take the options of the <a href="settings.html">Network settings</a>. The settings of the app are not read: without these options, the defaults apply.</p>
+<p>The commands that send requests also take the options of the <a href="settings.html">Network settings</a>. Network settings are not read from <code>settings.toml</code> (without these flags, the defaults apply), while <code>script_runtime</code> and <code>script_timeout_secs</code> are read from <code>settings.toml</code> unless overridden with <code>--script-runtime</code>.</p>
 <div class="table"><table>
     <thead><tr><th>Option</th><th>Effect</th><th>Default</th></tr></thead>
     <tbody>
@@ -87,6 +87,7 @@ Postino 0.2.0
         <tr><td><code>--timeout &lt;TIME&gt;</code></td><td>The time limit of a request: <code>500ms</code>, <code>30s</code>, <code>2m</code>, or a number of seconds.</td><td><code>30s</code></td></tr>
         <tr><td><code>--max-size &lt;SIZE&gt;</code></td><td>The largest response body read: <code>512kB</code>, <code>50MB</code>, <code>1GB</code>, or a number of bytes.</td><td><code>20MB</code>. No limit when <code>-o</code> saves the body to a file.</td></tr>
         <tr><td><code>--proxy &lt;URL&gt;</code></td><td>The proxy, such as <code>http://proxy:3128</code> or <code>socks5://localhost:1080</code>.</td><td>The <code>HTTPS_PROXY</code> family of <a href="#environment-variables">environment variables</a>.</td></tr>
+        <tr><td><code>--script-runtime &lt;RUNTIME&gt;</code></td><td>The JavaScript runtime for pre and post scripts: <code>quickjs</code> or <code>bun</code>.</td><td><code>script_runtime</code> in <a href="settings.html#scripts"><code>settings.toml</code></a> (<code>quickjs</code> by default).</td></tr>
     </tbody>
 </table></div>
 

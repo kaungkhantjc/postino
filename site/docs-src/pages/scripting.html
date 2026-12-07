@@ -167,18 +167,26 @@ console.log("sending", req.method, req.url);
 console.log("headers", req.headers.get("Authorization") ? "with auth" : "without auth");
 ```
 
-<h2>The sandbox</h2>
-<p>Scripts run in <a href="https://bellard.org/quickjs/">QuickJS</a>, a small JavaScript engine with modern syntax: <code>const</code>, arrow functions, template literals, destructuring, classes, <code>JSON</code>, <code>Math</code>, <code>Date</code>, regular expressions and the rest of standard ECMAScript.</p>
-<p>The sandbox has <strong>no</strong> network, file system, timers, modules, <code>require</code>, <code>import</code>, <code>fetch</code>, <code>setTimeout</code> or <code>crypto</code>. A script cannot send another request; to chain requests, run them one after the other and pass values with <code>env.set()</code>.</p>
+<h2 id="runtime">Script runtime</h2>
+<p>By default, scripts run in <a href="https://bellard.org/quickjs/">QuickJS</a>, a small sandboxed JavaScript engine with modern syntax: <code>const</code>, arrow functions, template literals, destructuring, classes, <code>JSON</code>, <code>Math</code>, <code>Date</code>, regular expressions and the rest of standard ECMAScript.</p>
+<p>The QuickJS sandbox has <strong>no</strong> network, file system, timers, modules, <code>require</code>, <code>import</code>, <code>fetch</code>, <code>setTimeout</code> or <code>crypto</code>. A script cannot send another request; to chain requests, run them one after the other and pass values with <code>env.set()</code>.</p>
 <div class="table"><table>
-    <thead><tr><th>Limit</th><th>Value</th></tr></thead>
+    <thead><tr><th>Limit (QuickJS)</th><th>Value</th></tr></thead>
     <tbody>
         <tr><td>Memory</td><td>32 MiB per script run</td></tr>
-        <tr><td>Time</td><td>5 seconds per script run</td></tr>
+        <tr><td>Time</td><td>Configurable in <a href="settings.html#scripts">Settings</a> (5 seconds by default, 1 to 120 s)</td></tr>
         <tr><td>State</td><td>A fresh engine for every run. Nothing carries over from one run to the next except what you store with <code>env.set()</code>.</td></tr>
     </tbody>
 </table></div>
 <p>The pre-request and post-response scripts each have their own budget. Going over a limit is reported as a script error and never crashes the app.</p>
+
+<h3 id="bun">Using Bun (local)</h3>
+<p>When your scripts need npm packages (such as <code>crypto-js</code> or <code>libsodium-wrappers</code>), <code>require()</code> or top-level <code>await</code>, switch <strong>Script runtime</strong> to <strong>Bun (local)</strong> in <a href="settings.html#scripts">Settings</a> (or pass <code>--script-runtime bun</code> on the <a href="command-line.html">command line</a>).</p>
+<p>Postino keeps one warm <code>bun</code> worker per workspace with its working directory set to the workspace root, so packages installed with <code>bun add &lt;pkg&gt;</code> in your workspace's <code>package.json</code> and <code>node_modules</code> resolve natively. Background auto-install is disabled: requiring a package that is not installed fails immediately with an error.</p>
+<div class="callout warn">
+    <span class="title">Unsandboxed execution</span>
+    <p>Unlike QuickJS, scripts running under <strong>Bun (local)</strong> are not sandboxed: they have full access to the local filesystem, network and installed packages. Only use Bun (local) with workspaces and scripts you trust.</p>
+</div>
 
 <h2>Moving scripts from Postman</h2>
 <p>When you <a href="postman-import.html">import a Postman collection</a>, request scripts are converted with this table. What has no equivalent stays as a comment, under the line <code>// Imported from Postman. What could not be converted is commented out below.</code></p>

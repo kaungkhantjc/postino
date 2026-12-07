@@ -171,7 +171,7 @@ pub(crate) fn execute(args: &LoadArgs, hooks: &dyn AppHooks) -> Result<u8, CliEr
     let environment = context::environment(&args.common, Some(&workspace))?;
     let options = context::send_options(&args.send)?;
     let timeout_secs = options.timeout.as_secs();
-    let runner = Arc::new(context::runner(Some(&workspace), options)?);
+    let runner = Arc::new(context::runner(Some(&workspace), options, &args.send)?);
 
     // The OAuth tokens first, outside the dashboard: a browser sign-in prints its address, and a
     // profile that fails would fail every request of the run.

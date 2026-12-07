@@ -24,7 +24,10 @@ use pretty_assertions::assert_eq;
 /// A bare, enabled [`Runner`] backed by the real `QuickJsEngine`, sending with default
 /// [`SendOptions`].
 fn runner() -> Arc<Runner> {
-    Arc::new(Runner::new(Arc::new(QuickJsEngine), SendOptions::default()))
+    Arc::new(Runner::new(
+        Arc::new(QuickJsEngine::new()),
+        SendOptions::default(),
+    ))
 }
 
 /// A bare GET request against `url`, no headers, no body, no scripts.
@@ -474,12 +477,14 @@ fn an_oauth_token_is_obtained_once_before_the_virtual_users_start() {
     profile.token_url = format!("{}/token", server.url());
     profile.client_id = "id".into();
     let runner = Arc::new(
-        Runner::new(Arc::new(QuickJsEngine), SendOptions::default()).with_oauth(OAuthConfig {
-            workspace: "ws-000000".into(),
-            profiles: Arc::new(vec![profile]),
-            store: Arc::new(MemoryStore::default()),
-            sign_in: Arc::new(NoSignIn),
-        }),
+        Runner::new(Arc::new(QuickJsEngine::new()), SendOptions::default()).with_oauth(
+            OAuthConfig {
+                workspace: "ws-000000".into(),
+                profiles: Arc::new(vec![profile]),
+                store: Arc::new(MemoryStore::default()),
+                sign_in: Arc::new(NoSignIn),
+            },
+        ),
     );
     let mut request = get(format!("{}/api", server.url()));
     request.auth = Auth::OAuth2 {

@@ -2,32 +2,27 @@
 //! `rquickjs`.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use postino_core::{ConsoleLevel, ConsoleLine, KeyValue, ScriptStage, TestResult};
+use postino_core::ScriptStage;
 use rquickjs::context::EvalOptions;
 use rquickjs::{
     Coerced, Context, Ctx, Error as JsError, Exception, FromJs, Function, Object, Runtime,
     TypedArray, Value,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::engine::ScriptEngine;
 use crate::error::ScriptError;
 use crate::types::{
-    EnvChange, PostContext, PostOutcome, PreContext, PreOutcome, ScriptRequest, ScriptResponse,
+    PostContext, PostOutcome, PreContext, PreOutcome, ScriptRequest, ScriptResponse,
 };
-
-/// The embedded prelude that builds `req`, `res`, `vars`, `env`, `test`, `expect` and `console`
-/// on top of a plain data global (`__input`) and the native `util` bindings. See
-/// `src/prelude.js`.
-const PRELUDE_JS: &str = include_str!("prelude.js");
+use crate::wire::{
+    PRELUDE_JS, TIME_LIMIT, WireInput, WireOutput, WireRequest, WireResponse, from_wire_console,
+    from_wire_env_changes, from_wire_kv, from_wire_tests, to_wire_kv,
+};
 
 /// The QuickJS memory limit for a single script run, 32 MiB (see `docs/scripting.md`).
 const MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
-
-/// The wall-clock time limit for a single script run, 5 seconds (see `docs/scripting.md`).
-const TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// The real [`ScriptEngine`], backed by the QuickJS engine through `rquickjs`.
 ///
@@ -36,8 +31,32 @@ const TIME_LIMIT: Duration = Duration::from_secs(5);
 /// runs. The sandbox has no module loader, no `fetch`, no timers and no other host access; the
 /// only functions available beyond standard ECMAScript are the ones `prelude.js` and the native
 /// `util` bindings define.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct QuickJsEngine;
+#[derive(Debug, Clone, Copy)]
+pub struct QuickJsEngine {
+    timeout: Duration,
+}
+
+impl Default for QuickJsEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl QuickJsEngine {
+    /// Creates a new `QuickJsEngine` with the default 5 second wall-clock timeout.
+    pub fn new() -> Self {
+        Self {
+            timeout: TIME_LIMIT,
+        }
+    }
+
+    /// Overrides the per-script wall-clock execution timeout (defaults to 5 seconds).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
 
 impl ScriptEngine for QuickJsEngine {
     fn run_pre(&self, script: &str, ctx: PreContext) -> Result<PreOutcome, ScriptError> {
@@ -57,7 +76,7 @@ impl ScriptEngine for QuickJsEngine {
             env: to_wire_kv(&ctx.env),
             response: None,
         };
-        let run = run_script("pre-script", script, &input, None)?;
+        let run = run_script("pre-script", script, &input, None, self.timeout)?;
         if let Some(error) = run.script_error {
             // A pre script that throws aborts the whole run: the request is never sent.
             return Err(error);
@@ -99,6 +118,7 @@ impl ScriptEngine for QuickJsEngine {
             script,
             &input,
             Some(Arc::new(ctx.response.body.clone())),
+            self.timeout,
         )?;
         let output = run.output;
         let (headers, body, size) = match output.response {
@@ -151,10 +171,11 @@ fn run_script(
     script: &str,
     input: &WireInput,
     response_bytes: Option<Arc<Vec<u8>>>,
+    timeout: Duration,
 ) -> Result<ScriptRun, ScriptError> {
     let runtime = Runtime::new().map_err(|error| ScriptError::Engine(error.to_string()))?;
     runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
-    let deadline = Instant::now() + TIME_LIMIT;
+    let deadline = Instant::now() + timeout;
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
 
     let context =
@@ -510,205 +531,6 @@ fn parse_number(ctx: &Ctx<'_>, text: String) -> rquickjs::Result<f64> {
         .map_err(|_| Exception::throw_message(ctx, "internal error: could not parse a number"))
 }
 
-// --- JSON wire types ----------------------------------------------------------------------
-//
-// `postino_core::KeyValue`, `ConsoleLine` and `TestResult` are foreign types from this crate's
-// point of view, so they cannot derive `serde::Serialize`/`Deserialize` here (and postino-core
-// itself must not gain a `serde` dependency just for this). These small mirror types carry the
-// same data across the JSON boundary to and from `prelude.js`; converting between them and the
-// public API types is a handful of plain field-by-field mappings below.
-
-/// A `{ key, value }` pair, the wire form of [`KeyValue`] (minus `enabled`, which scripts never
-/// see: only enabled entries are passed in, per [`ScriptRequest::headers`]'s doc comment).
-#[derive(Debug, Serialize, Deserialize)]
-struct WireKeyValue {
-    key: String,
-    value: String,
-}
-
-/// The wire form of [`ScriptRequest`].
-#[derive(Debug, Serialize, Deserialize)]
-struct WireRequest {
-    method: String,
-    url: String,
-    headers: Vec<WireKeyValue>,
-    body: String,
-}
-
-impl From<&ScriptRequest> for WireRequest {
-    fn from(request: &ScriptRequest) -> Self {
-        WireRequest {
-            method: request.method.clone(),
-            url: request.url.clone(),
-            headers: to_wire_kv(&request.headers),
-            body: request.body.clone(),
-        }
-    }
-}
-
-impl From<WireRequest> for ScriptRequest {
-    fn from(wire: WireRequest) -> Self {
-        ScriptRequest {
-            method: wire.method,
-            url: wire.url,
-            headers: from_wire_kv(wire.headers),
-            body: wire.body,
-        }
-    }
-}
-
-/// The wire form of [`crate::types::ScriptResponse`] sent to JavaScript. The raw body bytes are
-/// passed separately via `globalThis.__resBytes` (`Uint8Array`) so binary payloads are never
-/// lossily decoded or JSON-escaped.
-#[derive(Debug, Serialize)]
-struct WireResponse {
-    status: u16,
-    headers: Vec<WireKeyValue>,
-    time_ms: f64,
-    size: usize,
-}
-
-impl From<&crate::types::ScriptResponse> for WireResponse {
-    fn from(response: &crate::types::ScriptResponse) -> Self {
-        WireResponse {
-            status: response.status,
-            headers: to_wire_kv(&response.headers),
-            // `time_ms` is a `u128` in the public API for headroom; every real request timing
-            // fits comfortably in an `f64`, the only numeric type JavaScript has.
-            time_ms: response.time_ms as f64,
-            size: response.size,
-        }
-    }
-}
-
-/// The response metadata collected back from `prelude.js` after a post script runs. The raw body
-/// is read back separately according to `body_kind` (`"none"`, `"text"`, or `"bytes"`).
-#[derive(Debug, Deserialize)]
-struct WireResponseOutput {
-    headers: Vec<WireKeyValue>,
-    body_kind: String,
-}
-
-/// The JSON object set as `globalThis.__input` before `prelude.js` runs.
-#[derive(Debug, Serialize)]
-struct WireInput {
-    request: WireRequest,
-    vars: Vec<WireKeyValue>,
-    env: Vec<WireKeyValue>,
-    response: Option<WireResponse>,
-}
-
-/// The wire form of an [`EnvChange`], tagged by `type` (`"set"` or `"unset"`).
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum WireEnvChange {
-    Set { key: String, value: String },
-    Unset { key: String },
-}
-
-/// The wire form of a [`postino_core::TestResult`].
-#[derive(Debug, Deserialize)]
-struct WireTestResult {
-    name: String,
-    passed: bool,
-    message: Option<String>,
-}
-
-/// The wire form of a [`postino_core::ConsoleLine`], `level` as the lowercase `console.*` method
-/// name.
-#[derive(Debug, Deserialize)]
-struct WireConsoleLine {
-    level: String,
-    text: String,
-    /// `Date.now()` when it was logged, milliseconds since the Unix epoch.
-    #[serde(default)]
-    time: Option<f64>,
-    /// The script line that logged it, when the stack trace had one.
-    #[serde(default)]
-    line: Option<u32>,
-}
-
-/// The JSON object `JSON.stringify(__collect())` produces after a script run.
-#[derive(Debug, Deserialize)]
-struct WireOutput {
-    /// `None` after a post script (read-only `req`); `Some` after a pre script.
-    request: Option<WireRequest>,
-    /// `Some` after a post script; `None` after a pre script.
-    response: Option<WireResponseOutput>,
-    vars: Vec<WireKeyValue>,
-    env_changes: Vec<WireEnvChange>,
-    tests: Vec<WireTestResult>,
-    console: Vec<WireConsoleLine>,
-}
-
-/// Converts enabled [`KeyValue`] entries to their wire form. Every entry passed into a script is
-/// assumed to already be the one the caller wants visible, `enabled` itself is dropped since
-/// `prelude.js` has no notion of a disabled entry.
-fn to_wire_kv(entries: &[KeyValue]) -> Vec<WireKeyValue> {
-    entries
-        .iter()
-        .map(|entry| WireKeyValue {
-            key: entry.key.clone(),
-            value: entry.value.clone(),
-        })
-        .collect()
-}
-
-/// Converts wire entries back to enabled [`KeyValue`] entries.
-fn from_wire_kv(entries: Vec<WireKeyValue>) -> Vec<KeyValue> {
-    entries
-        .into_iter()
-        .map(|entry| KeyValue::new(entry.key, entry.value))
-        .collect()
-}
-
-/// Converts wire environment changes back to [`EnvChange`] values.
-fn from_wire_env_changes(changes: Vec<WireEnvChange>) -> Vec<EnvChange> {
-    changes
-        .into_iter()
-        .map(|change| match change {
-            WireEnvChange::Set { key, value } => EnvChange::Set { key, value },
-            WireEnvChange::Unset { key } => EnvChange::Unset { key },
-        })
-        .collect()
-}
-
-/// Converts wire test results back to [`TestResult`] values.
-fn from_wire_tests(tests: Vec<WireTestResult>) -> Vec<TestResult> {
-    tests
-        .into_iter()
-        .map(|test| TestResult {
-            name: test.name,
-            passed: test.passed,
-            message: test.message,
-        })
-        .collect()
-}
-
-/// Converts wire console lines back to [`ConsoleLine`] values. An unrecognized level (which
-/// `prelude.js` never actually produces) falls back to [`ConsoleLevel::Log`] rather than
-/// panicking.
-fn from_wire_console(lines: Vec<WireConsoleLine>, stage: ScriptStage) -> Vec<ConsoleLine> {
-    lines
-        .into_iter()
-        .map(|line| ConsoleLine {
-            stage,
-            time: line
-                .time
-                .filter(|millis| millis.is_finite() && *millis >= 0.0)
-                .map(|millis| UNIX_EPOCH + Duration::from_millis(millis as u64)),
-            line: line.line,
-            level: match line.level.as_str() {
-                "info" => ConsoleLevel::Info,
-                "warn" => ConsoleLevel::Warn,
-                "error" => ConsoleLevel::Error,
-                _ => ConsoleLevel::Log,
-            },
-            text: line.text,
-        })
-        .collect()
-}
-
 /// Runs `f` inside a sandbox set up exactly as for a real run (native `util` bindings, input
 /// and `prelude.js`), for a post script (`post` true) or a pre script, without running any user
 /// script. Lets the tests of `crate::api` inspect the globals the sandbox really defines.
@@ -770,13 +592,13 @@ pub(crate) fn baseline_global_names() -> std::collections::BTreeSet<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::types::ScriptResponse;
-    use postino_core::KeyValue;
+    use crate::types::{EnvChange, ScriptResponse};
+    use postino_core::{ConsoleLevel, KeyValue, TestResult};
     use pretty_assertions::assert_eq;
     use std::time::Duration;
 
     fn engine() -> QuickJsEngine {
-        QuickJsEngine
+        QuickJsEngine::new()
     }
 
     fn base_request() -> ScriptRequest {

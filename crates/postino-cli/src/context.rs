@@ -3,12 +3,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use postino_core::{Environment, KeyValue};
 use postino_http::{InvalidCertificates, SendOptions};
 use postino_oauth::MemoryStore;
 use postino_runner::{OAuthConfig, Runner};
-use postino_script::QuickJsEngine;
+use postino_script::{DEFAULT_SCRIPT_TIMEOUT_SECS, SCRIPT_TIMEOUT_SECS_RANGE, ScriptRuntime};
 use postino_workspace::{Workspace, WorkspaceError};
 
 use crate::args::{CommonArgs, SendArgs};
@@ -145,12 +146,61 @@ pub fn send_options(send: &SendArgs) -> Result<SendOptions, CliError> {
     })
 }
 
-/// The runner of the app's pipeline: QuickJS scripts, multipart paths from the workspace (or the
-/// current directory), the workspace's OAuth profiles with tokens kept in memory for this run, and
-/// the browser sign-in of the console.
-pub fn runner(workspace: Option<&Workspace>, options: SendOptions) -> Result<Runner, CliError> {
+/// Reads `script_runtime` and `script_timeout_secs` from `<config dir>/postino/settings.toml`,
+/// falling back field-by-field to defaults when missing or invalid.
+fn load_script_settings() -> (ScriptRuntime, u64) {
+    let Some(base) = telaio_app::paths::config_dir(&crate::IDENTITY) else {
+        return (ScriptRuntime::default(), DEFAULT_SCRIPT_TIMEOUT_SECS);
+    };
+    let Ok(content) = std::fs::read_to_string(base.join("settings.toml")) else {
+        return (ScriptRuntime::default(), DEFAULT_SCRIPT_TIMEOUT_SECS);
+    };
+    parse_script_settings(&content)
+}
+
+/// Parses `script_runtime` and `script_timeout_secs` from `settings.toml` content.
+fn parse_script_settings(content: &str) -> (ScriptRuntime, u64) {
+    let Ok(value) = content.parse::<toml::Value>() else {
+        return (ScriptRuntime::default(), DEFAULT_SCRIPT_TIMEOUT_SECS);
+    };
+    let table = value.as_table();
+    let runtime = table
+        .and_then(|t| t.get("script_runtime"))
+        .and_then(toml::Value::as_str)
+        .and_then(ScriptRuntime::parse)
+        .unwrap_or_default();
+    let timeout_secs = table
+        .and_then(|t| t.get("script_timeout_secs"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .map(|secs| {
+            secs.clamp(
+                *SCRIPT_TIMEOUT_SECS_RANGE.start(),
+                *SCRIPT_TIMEOUT_SECS_RANGE.end(),
+            )
+        })
+        .unwrap_or(DEFAULT_SCRIPT_TIMEOUT_SECS);
+    (runtime, timeout_secs)
+}
+
+/// The runner of the app's pipeline: configured script runtime (from `settings.toml` or
+/// `--script-runtime`), multipart paths from the workspace (or the current directory), the
+/// workspace's OAuth profiles with tokens kept in memory for this run, and the browser sign-in
+/// of the console.
+pub fn runner(
+    workspace: Option<&Workspace>,
+    options: SendOptions,
+    send: &SendArgs,
+) -> Result<Runner, CliError> {
     let base_dir = workspace.map_or_else(current_dir, |workspace| workspace.root().to_path_buf());
-    Ok(Runner::new(Arc::new(QuickJsEngine), options)
+    let (settings_runtime, timeout_secs) = load_script_settings();
+    let runtime = send
+        .script_runtime
+        .map(ScriptRuntime::from)
+        .unwrap_or(settings_runtime);
+    let engine =
+        postino_script::build_engine(runtime, Some(&base_dir), Duration::from_secs(timeout_secs));
+    Ok(Runner::new(engine, options)
         .with_base_dir(Some(base_dir))
         .with_oauth(oauth_config(workspace)?))
 }
@@ -274,5 +324,21 @@ mod tests {
             ..SendArgs::default()
         });
         assert_eq!(bad.expect_err("bad proxy").code, crate::exit::USAGE);
+    }
+
+    #[test]
+    fn parses_script_settings_from_toml() {
+        assert_eq!(
+            parse_script_settings("script_runtime = \"bun\"\nscript_timeout_secs = 25\n"),
+            (ScriptRuntime::Bun, 25)
+        );
+        assert_eq!(
+            parse_script_settings("script_runtime = \"invalid\"\nscript_timeout_secs = 500\n"),
+            (ScriptRuntime::QuickJs, 120)
+        );
+        assert_eq!(
+            parse_script_settings(""),
+            (ScriptRuntime::QuickJs, DEFAULT_SCRIPT_TIMEOUT_SECS)
+        );
     }
 }

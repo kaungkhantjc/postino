@@ -5544,6 +5544,7 @@ dependencies = [
  "serde_json",
  "telaio-app",
  "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -5648,11 +5649,13 @@ dependencies = [
 name = "postino-script"
 version = "1.4.0-dev"
 dependencies = [
+ "getrandom 0.3.4",
  "postino-core",
  "pretty_assertions",
  "rquickjs",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

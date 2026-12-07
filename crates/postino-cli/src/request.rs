@@ -165,7 +165,7 @@ fn execute(method: Method, args: &RequestArgs, style: Style) -> Result<u8, CliEr
         options.trace = Some(trace);
         verbose
     });
-    let runner = context::runner(workspace.as_ref(), options)?;
+    let runner = context::runner(workspace.as_ref(), options, &args.send)?;
     if let Some(path) = &args.save {
         save(&request, path)?;
         eprintln!("Saved {}", path.display());

@@ -239,7 +239,7 @@ pub fn execute(args: &RunArgs, out: &mut dyn Write, style: Style) -> Result<u8, 
         options.trace = Some(trace);
         verbose
     });
-    let runner = context::runner(Some(&workspace), options)?;
+    let runner = context::runner(Some(&workspace), options, &args.send)?;
 
     // The readable lines go to stdout unless the report does.
     let human = args.output == OutputFormat::Human || args.output_file.is_some();

@@ -14,6 +14,7 @@ use serde::Serialize;
 use super::config::config_dir;
 use super::locale::LanguageChoice;
 
+pub use postino_script::{DEFAULT_SCRIPT_TIMEOUT_SECS, SCRIPT_TIMEOUT_SECS_RANGE, ScriptRuntime};
 pub use telaio_app::logging::LogLevel;
 
 /// The path, relative to the config directory ([`config_dir`]), of the settings file.
@@ -297,6 +298,10 @@ pub struct Settings {
     /// The largest response body that is read, in MB (1 MB is 1,000,000 bytes, like the sizes the
     /// app shows), clamped to [`MAX_RESPONSE_MB_RANGE`].
     pub max_response_mb: u32,
+    /// Which JavaScript runtime runs `::: pre` and `::: post` scripts (`quickjs` or `bun`).
+    pub script_runtime: ScriptRuntime,
+    /// Per-script execution timeout, in seconds, clamped to [`SCRIPT_TIMEOUT_SECS_RANGE`].
+    pub script_timeout_secs: u64,
     /// How much is written to the log file.
     pub log_level: LogLevel,
     /// Whether to check for a new version once at startup. Only used by builds that have an
@@ -342,6 +347,8 @@ impl Default for Settings {
             invalid_tls_certificates: InvalidTlsCertificates::default(),
             system_certificates: true,
             max_response_mb: 20,
+            script_runtime: ScriptRuntime::default(),
+            script_timeout_secs: DEFAULT_SCRIPT_TIMEOUT_SECS,
             log_level: LogLevel::default(),
             check_updates: true,
             show_whats_new: true,
@@ -356,6 +363,15 @@ impl Default for Settings {
             oauth_profile_settings_open: false,
         }
     }
+}
+
+/// The localized label of a [`ScriptRuntime`] choice in the Settings view.
+pub fn script_runtime_label(runtime: ScriptRuntime) -> String {
+    match runtime {
+        ScriptRuntime::QuickJs => t!("settings.scripts.runtime_quickjs"),
+        ScriptRuntime::Bun => t!("settings.scripts.runtime_bun"),
+    }
+    .into_owned()
 }
 
 /// The text of a response limit choice: `20 MB`. The unit stays as it is in every language, like
@@ -481,6 +497,22 @@ fn parse_settings(content: &str) -> Settings {
         .and_then(|mb| u32::try_from(mb).ok())
         .map(|mb| mb.clamp(*MAX_RESPONSE_MB_RANGE.start(), *MAX_RESPONSE_MB_RANGE.end()))
         .unwrap_or(defaults.max_response_mb);
+    let script_runtime = table
+        .and_then(|table| table.get("script_runtime"))
+        .and_then(toml::Value::as_str)
+        .and_then(ScriptRuntime::parse)
+        .unwrap_or(defaults.script_runtime);
+    let script_timeout_secs = table
+        .and_then(|table| table.get("script_timeout_secs"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .map(|secs| {
+            secs.clamp(
+                *SCRIPT_TIMEOUT_SECS_RANGE.start(),
+                *SCRIPT_TIMEOUT_SECS_RANGE.end(),
+            )
+        })
+        .unwrap_or(defaults.script_timeout_secs);
     let log_level = table
         .and_then(|table| table.get("log_level"))
         .and_then(toml::Value::as_str)
@@ -555,6 +587,8 @@ fn parse_settings(content: &str) -> Settings {
         invalid_tls_certificates,
         system_certificates,
         max_response_mb,
+        script_runtime,
+        script_timeout_secs,
         log_level,
         check_updates,
         show_whats_new,
@@ -684,6 +718,8 @@ mod tests {
             invalid_tls_certificates: InvalidTlsCertificates::Reject,
             system_certificates: false,
             max_response_mb: 100,
+            script_runtime: ScriptRuntime::Bun,
+            script_timeout_secs: 15,
             log_level: LogLevel::Trace,
             check_updates: false,
             show_whats_new: false,
@@ -764,6 +800,8 @@ mod tests {
     fn max_response_bytes_uses_decimal_megabytes() {
         let settings = Settings {
             max_response_mb: 20,
+            script_runtime: ScriptRuntime::default(),
+            script_timeout_secs: DEFAULT_SCRIPT_TIMEOUT_SECS,
             ..Settings::default()
         };
         assert_eq!(settings.max_response_bytes(), 20_000_000);
@@ -974,5 +1012,26 @@ mod tests {
             font_options("Geist", &installed),
             vec!["Geist".to_string(), "Arial".to_string()]
         );
+    }
+
+    #[test]
+    fn script_runtime_and_timeout_round_trip_and_clamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let saved = Settings {
+            script_runtime: ScriptRuntime::Bun,
+            script_timeout_secs: 30,
+            ..Settings::default()
+        };
+        write_settings(dir.path(), &saved);
+        let loaded = read_settings(dir.path());
+        assert_eq!(loaded.script_runtime, ScriptRuntime::Bun);
+        assert_eq!(loaded.script_timeout_secs, 30);
+
+        let clamped = parse_settings("script_runtime = \"unknown\"\nscript_timeout_secs = 999\n");
+        assert_eq!(clamped.script_runtime, ScriptRuntime::QuickJs);
+        assert_eq!(clamped.script_timeout_secs, 120);
+
+        let min_clamped = parse_settings("script_timeout_secs = 0\n");
+        assert_eq!(min_clamped.script_timeout_secs, 1);
     }
 }

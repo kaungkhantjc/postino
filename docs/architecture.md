@@ -49,7 +49,7 @@ window bootstrap and the About header), all shared with the other apps. `postino
 | `postino-core` | Domain model (`Request`, `Method`, `Body`, `Environment`, ...), `{{ }}` variable interpolation and the built-in template functions. No IO. |
 | `postino-format` | `.postino` and `.env` parse and serialize, code snippets (curl, fetch, Python requests, Postino CLI), Postman import. No IO. |
 | `postino-workspace` | Filesystem access: creates new workspace folders (with the example request), scans a folder, loads and saves requests and environments, writes environment variables, detects the git branch, imports Postman collections to disk. |
-| `postino-script` | The `ScriptEngine` trait and its QuickJS implementation (`rquickjs`). |
+| `postino-script` | The `ScriptEngine` trait, the default QuickJS sandbox (`rquickjs`), and the optional warm local `BunScriptEngine` (`bun_engine.rs` + `bun_worker.js`). |
 | `postino-http` | Sends a resolved request with `ureq` 3 (blocking, rustls; native-tls for servers that only offer outdated TLS, with OpenSSL built in on Linux) and measures timing. |
 | `postino-oauth` | OAuth 2.0: gets, renews and stores the token of a workspace profile (client credentials, password, refresh, authorization code with PKCE through a loopback listener), the token store (in memory, nothing survives the process), and the masked copy of every token request for the console. The browser part reaches the UI through the `SignInHandler` trait. No `gpui`. See `docs/oauth.md`. |
 | `postino-runner` | The pipeline: OAuth token, variables, pre script, interpolate, send, post script. Also `preview`, which resolves a request without scripts or network. |
@@ -84,15 +84,20 @@ warnings.
 Request and response data crossing crate boundaries is plain owned data from `postino-core`. No
 `rquickjs`, `ureq` or `gpui` types appear in a public API outside their own crate.
 
-## Scripting sandbox
+## Scripting runtimes
 
-Scripts run on QuickJS behind the `ScriptEngine` trait, with a fresh runtime and context per run
-and no state shared between runs. There is no network, no filesystem, no timers and no module
-loader: only the request, the response, variables, the environment, `test`/`expect`, `console`
-and a small `util` library. Memory (32 MiB) and wall time (5 s) are limited, and exceeding either
-is a script error, never a crash. The JS-facing API (`expect`, `test`, header helpers) is written
-in an embedded `prelude.js` on top of a few Rust-backed native functions, which keeps the Rust
-side to data exchange and limits. The full API is in `docs/scripting.md`.
+Scripts run behind the `ScriptEngine` trait. The default `QuickJsEngine` runs on QuickJS with a
+fresh runtime and context per run and no state shared between runs: no network, no filesystem, no
+timers, no module loader, and a 32 MiB memory limit. An optional `BunScriptEngine` spawns one
+persistent warm `bun` subprocess per workspace root (`current_dir` set to the workspace) over an
+authenticated loopback TCP channel with binary framing, allowing `require()`, top-level `await`,
+and workspace `node_modules` (unsandboxed). Both engines enforce the configured
+`script_timeout_secs` (5 seconds by default). `postino-app` caches the active
+`Arc<dyn ScriptEngine>` in `AppState` keyed by `(workspace_root, script_runtime,
+script_timeout_secs)` so the warm Bun worker is reused across requests and load tests and dropped
+cleanly when the workspace or setting changes or the app exits. The JS-facing API (`expect`, `test`,
+header helpers) lives in an embedded `prelude.js` shared by both engines. The full API is in
+`docs/scripting.md`.
 
 Template functions inside `{{ }}` (`{{ uuid() }}`) and `util.*` in scripts are backed by the same
 Rust functions in `postino-core::functions`, so both levels always behave identically.
