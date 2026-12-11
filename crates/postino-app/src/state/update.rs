@@ -25,10 +25,10 @@ pub use telaio_update::flow::{
 
 use super::TabsState;
 
-/// Postino's updater: releases of `tanisperez/postino`, `POSTINO_UPDATE_URL` to test an update
-/// between pre-releases (`docs/releasing.md`).
+/// Postino's updater: releases of `kaungkhantjc/postino`, `POSTINO_UPDATE_URL` to test an
+/// update between pre-releases (`docs/releasing.md`).
 pub const UPDATER: UpdaterConfig = UpdaterConfig {
-    owner: "tanisperez",
+    owner: "kaungkhantjc",
     repo: "postino",
     app_name: "Postino",
     url_env: "POSTINO_UPDATE_URL",
@@ -226,7 +226,7 @@ mod tests {
     fn the_manifest_is_postino_s_latest_release() {
         assert_eq!(
             UPDATER.latest_url(),
-            "https://github.com/tanisperez/postino/releases/latest/download/latest.json"
+            "https://github.com/kaungkhantjc/postino/releases/latest/download/latest.json"
         );
     }
 

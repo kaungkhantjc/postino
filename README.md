@@ -1,13 +1,22 @@
 # Postino
 
-[![Latest release](https://img.shields.io/github/v/release/tanisperez/postino)](https://github.com/tanisperez/postino/releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/tanisperez/postino/build.yml?branch=main&label=build)](https://github.com/tanisperez/postino/actions/workflows/build.yml)
-[![License](https://img.shields.io/github/license/tanisperez/postino)](LICENSE)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-blue)](https://postino.tanis.codes/install.html)
+[![Latest release](https://img.shields.io/github/v/release/kaungkhantjc/postino)](https://github.com/kaungkhantjc/postino/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/kaungkhantjc/postino/build.yml?branch=main&label=build)](https://github.com/kaungkhantjc/postino/actions/workflows/build.yml)
+[![License](https://img.shields.io/github/license/kaungkhantjc/postino)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-blue)](#install)
 
-A lightweight, native, open source HTTP client, without accounts, telemetry or cloud storage.
+A standalone fork of [tanisperez/postino](https://github.com/tanisperez/postino): a lightweight, native, open source HTTP client written in Rust with GPUI, without accounts, telemetry or cloud storage.
 Your requests live as plain files on your disk, and you decide where they go: git, a shared
 folder, or nowhere else. Coming from Postman? Postino imports your collections and environments.
+
+## Fork highlights
+
+- **`:name` path variables:** Highlighted directly in the URL bar and automatically synced to a **Path Variables** group in the **Params** tab (`::: path`).
+- **Warm Bun script runtime:** Optional local Bun runtime in **Settings > Requests** (alongside QuickJS) with a warm process pool for `require()` and workspace `node_modules`.
+- **Mutable response & binary `bodyBytes`:** Post-response scripts can read binary `res.bodyBytes` and modify `res.body` / `res.headers` (e.g. custom decompression or decryption).
+- **Collection inheritance (`.collection.postino`):** Define shared headers, variables, auth, and `pre`/`post` scripts on folders for child requests.
+- **Persistent script environment scopes:** Save variables from scripts into `session`, `env` (`.env`), or `local` (`.local.env`).
+- **Tree-sitter JS autocompletion:** Built-in API and local symbol completion in the script editors.
 
 [Website](https://postino.tanis.codes) · [Download](https://postino.tanis.codes/install.html) ·
 [Documentation](#documentation)
@@ -65,10 +74,10 @@ A PDF report ready to attach to a ticket or a pull request:
 
 ## Install
 
-Download the Windows installer or portable zip, the macOS disk image (Apple silicon) or the Linux
-packages from the [download page](https://postino.tanis.codes/install.html) or the
-[latest release](https://github.com/tanisperez/postino/releases/latest). On Linux, install from
-the signed repositories to get updates with the rest of your system:
+Download the Windows installer or portable zip, or the Linux packages from the
+[latest release](https://github.com/kaungkhantjc/postino/releases/latest) (macOS builds can be
+compiled locally from source below if a macOS GitHub runner is unavailable). On Linux, you can also
+install from the upstream signed repositories or build from source:
 
 ```
 # Debian and Ubuntu
@@ -109,7 +118,7 @@ your platform:
 Build and run:
 
 ```
-git clone https://github.com/tanisperez/postino.git
+git clone https://github.com/kaungkhantjc/postino.git
 cd postino
 cargo run                    # debug build
 cargo build --release        # optimized binary in target/release/postino

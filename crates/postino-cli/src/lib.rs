@@ -58,7 +58,7 @@ pub const IDENTITY: AppIdentity = AppIdentity {
     app_id: "codes.tanis.postino",
     version: env!("CARGO_PKG_VERSION"),
     env_prefix: "POSTINO",
-    repository: "https://github.com/tanisperez/postino",
+    repository: "https://github.com/kaungkhantjc/postino",
 };
 
 /// The short git commit this build was made from, captured by `build.rs` (or taken from the
