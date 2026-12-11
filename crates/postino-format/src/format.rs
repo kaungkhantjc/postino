@@ -38,7 +38,7 @@ pub enum ParseErrorKind {
     /// A non-blank line was found where a section marker (`::: kind`) was expected.
     #[error("expected a section marker (\"::: kind\"), found {0:?}")]
     ExpectedSection(String),
-    /// A `::: kind` line uses a kind that is not `query`, `auth`, `body`, `pre`, `post` or
+    /// A `::: kind` line uses a kind that is not `query`, `path`, `auth`, `body`, `pre`, `post` or
     /// `docs`.
     #[error("unknown section kind {0:?}")]
     UnknownSection(String),
@@ -134,7 +134,10 @@ pub fn parse(text: &str) -> Result<Request, ParseError> {
         }
         let marker_line = index + 1;
         let (kind, argument) = split_kind_argument(&line[SECTION_PREFIX.len()..]);
-        if !matches!(kind, "query" | "auth" | "body" | "pre" | "post" | "docs") {
+        if !matches!(
+            kind,
+            "query" | "path" | "auth" | "body" | "pre" | "post" | "docs"
+        ) {
             return Err(ParseError {
                 line: marker_line,
                 kind: ParseErrorKind::UnknownSection(kind.to_string()),
@@ -159,6 +162,10 @@ pub fn parse(text: &str) -> Result<Request, ParseError> {
             "query" => {
                 require_no_argument(kind, argument, marker_line)?;
                 request.query = parse_key_value_lines(content);
+            }
+            "path" => {
+                require_no_argument(kind, argument, marker_line)?;
+                request.path = parse_key_value_lines(content);
             }
             "auth" => {
                 request.auth = parse_auth_section(argument, content, marker_line)?;
@@ -511,6 +518,15 @@ pub fn serialize(request: &Request) -> String {
 /// heading and no content lines, so it round-trips back to the same `Body` variant.
 pub(crate) fn build_sections(request: &Request) -> Vec<(String, Vec<String>)> {
     let mut sections = Vec::new();
+
+    if !request.path.is_empty() {
+        let content = request
+            .path
+            .iter()
+            .map(format_query_or_form_line)
+            .collect();
+        sections.push(("::: path".to_string(), content));
+    }
 
     if !request.query.is_empty() {
         let content = request
@@ -978,6 +994,7 @@ env.set(\"userId\", res.json().id);\n";
             url: "{{baseUrl}}/x".to_string(),
             headers: vec![KeyValue::new("Accept", "*/*")],
             query: vec![KeyValue::new("page", "1")],
+            path: Vec::new(),
             auth: Auth::Bearer {
                 token: "{{token}}".to_string(),
             },
@@ -1059,6 +1076,22 @@ env.set(\"userId\", res.json().id);\n";
         let text = serialize(&request);
         assert_eq!(text, "GET https://a.test\n\n::: auth bearer\n");
         assert_eq!(parse(&text).expect("valid auth section"), request);
+    }
+
+    #[test]
+    fn path_section_round_trips() {
+        let request = Request {
+            url: "https://a.test/titles/:type/:id".to_string(),
+            path: vec![KeyValue::new("type", "movie"), KeyValue::new("id", "42")],
+            query: vec![KeyValue::new("lang", "en")],
+            ..Request::default()
+        };
+        let text = serialize(&request);
+        assert_eq!(
+            text,
+            "GET https://a.test/titles/:type/:id\n\n::: path\ntype = movie\nid = 42\n\n::: query\nlang = en\n"
+        );
+        assert_eq!(parse(&text).expect("valid path section"), request);
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub struct Request {
     pub headers: Vec<KeyValue>,
     /// The `::: query` section, in file order. Disabled entries are kept but not sent.
     pub query: Vec<KeyValue>,
+    /// The `::: path` section, in file order. Path variables substituted for `:name` segments.
+    pub path: Vec<KeyValue>,
     /// The `::: auth` section. [`Auth::None`] when absent.
     pub auth: Auth,
     /// The request body.
@@ -43,6 +45,7 @@ mod tests {
         assert_eq!(request.url, "");
         assert!(request.headers.is_empty());
         assert!(request.query.is_empty());
+        assert!(request.path.is_empty());
         assert_eq!(request.auth, Auth::None);
         assert_eq!(request.body, Body::None);
         assert_eq!(request.pre_script, "");

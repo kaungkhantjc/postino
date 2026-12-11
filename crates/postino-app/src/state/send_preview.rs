@@ -211,7 +211,7 @@ pub fn build_with_collections(
         }
         if matches!(
             variable.location,
-            VariableLocation::Url | VariableLocation::Query
+            VariableLocation::Url | VariableLocation::Query | VariableLocation::Path
         ) {
             in_url.insert(variable.name.clone());
         }
@@ -224,9 +224,16 @@ pub fn build_with_collections(
             preview_variable(&context, environment_name, local_names, name, force_mask)
         })
         .collect();
-    let url_has_undefined = variables.iter().any(|variable| {
-        variable.value == PreviewValue::Undefined && in_url.contains(&variable.name)
+    let has_missing_path = postino_core::path_spans(&request.url).iter().any(|span| {
+        !request
+            .path
+            .iter()
+            .any(|entry| entry.enabled && entry.key == span.name && !entry.value.is_empty())
     });
+    let url_has_undefined = has_missing_path
+        || variables.iter().any(|variable| {
+            variable.value == PreviewValue::Undefined && in_url.contains(&variable.name)
+        });
 
     let effective_auth = if request.auth != Auth::Inherit {
         &request.auth

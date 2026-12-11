@@ -1434,6 +1434,7 @@ fn part_label(part: RequestPart) -> String {
     match part {
         RequestPart::Request => t!("git.request.request"),
         RequestPart::Headers => t!("git.request.headers"),
+        RequestPart::Path => t!("git.request.path"),
         RequestPart::Query => t!("git.request.query"),
         RequestPart::Auth => t!("git.request.auth"),
         RequestPart::Body => t!("git.request.body"),

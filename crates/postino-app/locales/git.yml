@@ -265,6 +265,11 @@ _version: 2
   es: "Cabeceras"
   gl: "Cabeceiras"
   it: "Intestazioni"
+"git.request.path":
+  en: "Path variables"
+  es: "Variables de ruta"
+  gl: "Variables de ruta"
+  it: "Variabili di percorso"
 "git.request.query":
   en: "Query"
   es: "Query"

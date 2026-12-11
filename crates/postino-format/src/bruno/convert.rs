@@ -347,6 +347,7 @@ fn map_request(
         url: request_url(request),
         headers,
         query: request.query.clone(),
+        path: Vec::new(),
         auth,
         body,
         pre_script,

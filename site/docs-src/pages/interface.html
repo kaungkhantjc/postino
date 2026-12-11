@@ -136,7 +136,7 @@ description: A tour of the Postino window: title bar, activity rail, sidebar, ta
 <div class="table"><table>
     <thead><tr><th>Tab</th><th>Contents</th><th>Stored in the file as</th></tr></thead>
     <tbody>
-        <tr><td>Params</td><td>Query parameters, a key and value table</td><td><code>::: query</code></td></tr>
+        <tr><td>Params</td><td>Query parameters and path variables (when the URL path uses <code>:name</code> placeholders)</td><td><code>::: query</code>, <code>::: path</code></td></tr>
         <tr><td>Headers</td><td>Request headers, a key and value table</td><td>Lines after the request line</td></tr>
         <tr><td>Auth</td><td>None, Basic, Bearer or API key, with its fields</td><td><code>::: auth &lt;type&gt;</code></td></tr>
         <tr><td>Body</td><td>JSON, Text, XML, Form or None, with a code editor and a <strong>Format</strong> button</td><td><code>::: body &lt;type&gt;</code></td></tr>

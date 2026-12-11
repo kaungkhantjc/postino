@@ -139,7 +139,7 @@ pub fn request_location<'a>(
         if let Some(marker) = text.strip_prefix("::: ") {
             let mut words = marker.split_whitespace();
             let (tab, is_text) = match (words.next(), words.next()) {
-                (Some("query"), _) => (Some(RequestTab::Params), false),
+                (Some("query" | "path"), _) => (Some(RequestTab::Params), false),
                 (Some("auth"), _) => (Some(RequestTab::Auth), false),
                 (Some("body"), kind) => (
                     Some(RequestTab::Body),

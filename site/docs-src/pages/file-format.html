@@ -66,6 +66,7 @@ Creates a user. Needs an admin token.
 <div class="table"><table>
     <thead><tr><th>Marker</th><th>Content</th></tr></thead>
     <tbody>
+        <tr><td><code>::: path</code></td><td>Path variables for <code>:name</code> segments in the URL, <code>key = value</code> lines</td></tr>
         <tr><td><code>::: query</code></td><td>Query parameters, <code>key = value</code> lines</td></tr>
         <tr><td><code>::: auth inherit</code>, <code>none</code>, <code>basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code></td><td>Authorization, <code>field = value</code> lines (<code>inherit</code> and <code>none</code> take no lines)</td></tr>
         <tr><td><code>::: body json</code></td><td>Raw JSON text</td></tr>
@@ -81,14 +82,14 @@ Creates a user. Needs an admin token.
 <ul>
     <li>Kinds are case sensitive: <code>::: Query</code> is an error.</li>
     <li>Each kind appears at most once. A second <code>::: body</code>, even of another type, is an error.</li>
-    <li><code>query</code>, <code>pre</code>, <code>post</code> and <code>docs</code> take no argument. <code>body</code> requires exactly one: <code>json</code>, <code>text</code>, <code>xml</code> or <code>form</code>. <code>auth</code> requires exactly one too: <code>inherit</code>, <code>none</code>, <code>basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code>.</li>
+    <li><code>path</code>, <code>query</code>, <code>pre</code>, <code>post</code> and <code>docs</code> take no argument. <code>body</code> requires exactly one: <code>json</code>, <code>text</code>, <code>xml</code>, <code>form</code> or <code>multipart</code>. <code>auth</code> requires exactly one too: <code>inherit</code>, <code>none</code>, <code>basic</code>, <code>bearer</code>, <code>apikey</code> or <code>oauth2</code>.</li>
     <li>A section's content is every line up to the next marker or the end of the file. Blank lines at the end of a section are dropped; blank lines inside it are kept.</li>
     <li>Blank lines between sections are ignored. Any other line where a section marker is expected is an error.</li>
     <li>Sections can be written in any order. Postino writes them in a fixed order (see below).</li>
 </ul>
 
 <h3>Key and value lines</h3>
-<p>The <code>query</code>, <code>body form</code> and <code>body multipart</code> sections use the same line format:</p>
+<p>The <code>path</code>, <code>query</code>, <code>body form</code> and <code>body multipart</code> sections use the same line format:</p>
 <ul>
     <li><code>key = value</code>, split at the first <code>=</code>, both sides trimmed. A value can contain <code>=</code>.</li>
     <li>A line starting with <code>#</code> is a disabled entry.</li>
@@ -139,7 +140,7 @@ password = {{password}}
 <ol>
     <li>The request line.</li>
     <li>The headers, in their order.</li>
-    <li>If there is at least one section, one blank line and then the sections in this fixed order: <code>query</code>, <code>auth</code>, <code>body</code>, <code>pre</code>, <code>post</code>, <code>docs</code>, separated by exactly one blank line.</li>
+    <li>If there is at least one section, one blank line and then the sections in this fixed order: <code>path</code>, <code>query</code>, <code>auth</code>, <code>body</code>, <code>pre</code>, <code>post</code>, <code>docs</code>, separated by exactly one blank line.</li>
     <li>A single trailing newline.</li>
 </ol>
 <p>Empty sections are left out, except a typed empty body or auth (<code>::: auth bearer</code> with no token). A request with only a method, a URL and headers has no blank line at the end:</p>
@@ -174,7 +175,7 @@ Accept: */*
         <tr><td><code>invalid method</code></td><td>The method has a lowercase letter.</td></tr>
         <tr><td><code>invalid header line</code></td><td>A header has no colon. A <code>#</code> line without a colon, written as a comment in the header block, causes this too.</td></tr>
         <tr><td><code>expected a section marker</code></td><td>A line that is not a marker where a section should start, typically a body without its <code>::: body</code> line.</td></tr>
-        <tr><td><code>unknown section kind</code></td><td>A marker other than <code>query</code>, <code>body</code>, <code>pre</code>, <code>post</code> or <code>docs</code>, or the wrong case.</td></tr>
+        <tr><td><code>unknown section kind</code></td><td>A marker other than <code>path</code>, <code>query</code>, <code>auth</code>, <code>body</code>, <code>pre</code>, <code>post</code> or <code>docs</code>, or the wrong case.</td></tr>
         <tr><td><code>duplicated section</code></td><td>The same kind twice.</td></tr>
         <tr><td><code>missing body type</code>, <code>unknown body type</code></td><td><code>::: body</code> alone, or with a type other than <code>json</code>, <code>text</code>, <code>xml</code> or <code>form</code>.</td></tr>
         <tr><td><code>section "pre" does not take an argument</code></td><td>An argument after <code>query</code>, <code>pre</code>, <code>post</code> or <code>docs</code>.</td></tr>
@@ -223,4 +224,4 @@ greeting = Hello, world
 <p>The <code>environments/</code> folder at the root of the workspace is not a collection; it is never shown in the request tree.</p>
 
 <h2>Variables and template functions</h2>
-<p><code>{{name}}</code> markers are replaced in the URL, header names and values, query keys and values, the fields of the auth section, form keys and values, and JSON, text and XML bodies. They are not replaced in scripts or docs. Resolution order, unknown variables and template functions are described in <a href="environments.html#resolution-order">Environments and variables</a> and <a href="template-functions.html">Template functions</a>.</p>
+<p><code>{{name}}</code> markers are replaced in the URL, header names and values, path variable values, query keys and values, the fields of the auth section, form keys and values, and JSON, text and XML bodies. They are not replaced in scripts or docs. Resolution order, unknown variables and template functions are described in <a href="environments.html#resolution-order">Environments and variables</a> and <a href="template-functions.html">Template functions</a>.</p>

@@ -19,6 +19,8 @@ use crate::session_env::SessionEnv;
 pub enum VariableLocation {
     /// The request URL, before the query string is appended.
     Url,
+    /// A `::: path` entry value.
+    Path,
     /// A `::: query` entry, key or value.
     Query,
     /// A header, key or value. Carries the header's key as written in the request, so the UI
@@ -137,6 +139,9 @@ pub fn used_variables(request: &Request) -> Vec<UsedVariable> {
     };
 
     scan(&request.url, VariableLocation::Url);
+    for entry in request.path.iter().filter(|entry| entry.enabled) {
+        scan(&entry.value, VariableLocation::Path);
+    }
     for entry in request.query.iter().filter(|entry| entry.enabled) {
         scan(&entry.key, VariableLocation::Query);
         scan(&entry.value, VariableLocation::Query);

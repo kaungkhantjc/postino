@@ -34,6 +34,8 @@ pub enum RequestPart {
     Request,
     /// The header block.
     Headers,
+    /// The `::: path` section.
+    Path,
     /// The `::: query` section.
     Query,
     /// The `::: auth` section.
@@ -178,6 +180,16 @@ pub fn diff_requests(
             &new_request.headers,
             header_text,
             Kind::Header,
+        ),
+    );
+    record(
+        RequestPart::Path,
+        !old_request.path.is_empty() || !new_request.path.is_empty(),
+        key_value_rows(
+            &old_request.path,
+            &new_request.path,
+            format_query_or_form_line,
+            Kind::Field,
         ),
     );
     record(

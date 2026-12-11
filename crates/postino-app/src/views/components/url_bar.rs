@@ -15,15 +15,17 @@ use telaio_ui::components::input_halo;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use postino_core::{Method, VariableSpan};
+use postino_core::{KeyValue, Method, PathSpan, VariableSpan, path_spans};
 
 use super::NeutralButtonExt;
 use super::no_input_menu;
+use super::variable_chip::VariableChip;
 use super::variable_line::{RequestHistory, TextHandler, marker_children, variable_menu_area};
 use crate::state::variable_hint::VariableContext;
 use crate::theme::metrics::{RADIUS_MD, URL_BAR_HEIGHT};
@@ -62,12 +64,15 @@ pub struct UrlBar {
     spans: Vec<VariableSpan>,
     /// What each marker in `spans` resolves to: it decides the chip color and the tooltip.
     context: Rc<VariableContext>,
+    /// The request's `::: path` parameters, used to highlight `:name` path segments.
+    path_params: Vec<KeyValue>,
     input_state: Entity<InputState>,
     /// When set, replaces the method dropdown with a live `Input` bound to this entity, for typing
     /// a custom method token.
     editing_method: Option<Entity<InputState>>,
     on_method_change: Option<MethodHandler>,
     on_chip_click: Option<TextHandler>,
+    on_path_chip_click: Option<TextHandler>,
     /// The request's undo state for the fields' menus, see [`variable_menu_area`].
     history: Option<RequestHistory>,
     /// Fired when the URL text changes. `UrlBar` is a `RenderOnce` (no `Context<Self>`), so it
@@ -105,10 +110,12 @@ impl UrlBar {
             text: text.into(),
             spans,
             context,
+            path_params: Vec::new(),
             input_state,
             editing_method: None,
             on_method_change: None,
             on_chip_click: None,
+            on_path_chip_click: None,
             history: None,
             on_text_change: None,
             on_escape: None,
@@ -131,6 +138,12 @@ impl UrlBar {
         self
     }
 
+    /// Sets the request's `::: path` parameters for `:name` segment highlighting and tooltips.
+    pub fn path_params(mut self, path_params: Vec<KeyValue>) -> Self {
+        self.path_params = path_params;
+        self
+    }
+
     /// Sets the handler for clicking a variable chip, called with the variable's name.
     /// `views/request_editor.rs` only acts on a danger (undefined) chip, opening the Define
     /// dialog.
@@ -139,6 +152,16 @@ impl UrlBar {
         handler: impl Fn(String, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_chip_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Sets the handler for clicking a `:name` path variable chip, called with the variable's
+    /// name.
+    pub fn on_path_chip_click(
+        mut self,
+        handler: impl Fn(String, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_path_chip_click = Some(Rc::new(handler));
         self
     }
 
@@ -291,15 +314,91 @@ impl UrlBar {
                 let end = gpui_kit::base::input::Position::new(0, u32::MAX);
                 input_state.update(cx, |state, cx| state.set_cursor_position(end, window, cx));
             });
-        row = row.children(marker_children(
-            &SharedString::from("url-bar-chip"),
-            &self.text,
-            &self.spans,
+        let path_spans = path_spans(&self.text);
+        if path_spans.is_empty() {
+            row = row.children(marker_children(
+                &SharedString::from("url-bar-chip"),
+                &self.text,
+                &self.spans,
+                &self.context,
+                false,
+                self.on_chip_click.as_ref(),
+            ));
+        } else {
+            let mut children = Vec::new();
+            let mut cursor = 0;
+            for path_span in &path_spans {
+                if path_span.range.start > cursor {
+                    children.extend(self.render_marker_slice(cursor, path_span.range.start));
+                }
+                children.push(self.render_path_chip(path_span));
+                cursor = path_span.range.end;
+            }
+            if cursor < self.text.len() {
+                children.extend(self.render_marker_slice(cursor, self.text.len()));
+            }
+            row = row.children(children);
+        }
+        row.into_any_element()
+    }
+
+    /// Renders `self.text[start..end]` with any `{{ }}` markers inside that slice.
+    fn render_marker_slice(&self, start: usize, end: usize) -> Vec<AnyElement> {
+        let slice_spans: Vec<VariableSpan> = self
+            .spans
+            .iter()
+            .filter(|span| span.range.start >= start && span.range.end <= end)
+            .map(|span| VariableSpan {
+                range: (span.range.start - start)..(span.range.end - start),
+                name: span.name.clone(),
+                kind: span.kind,
+            })
+            .collect();
+        let id = SharedString::from(format!("url-bar-chip-{start}"));
+        marker_children(
+            &id,
+            &self.text[start..end],
+            &slice_spans,
             &self.context,
             false,
             self.on_chip_click.as_ref(),
-        ));
-        row.into_any_element()
+        )
+    }
+
+    /// Renders one `:name` path variable chip, highlighted in accent when it has a non-empty
+    /// value and in danger otherwise.
+    fn render_path_chip(&self, span: &PathSpan) -> AnyElement {
+        let value = self
+            .path_params
+            .iter()
+            .find(|entry| entry.enabled && entry.key == span.name && !entry.value.is_empty())
+            .map(|entry| self.context.resolve_text(&entry.value));
+        let defined = value.is_some();
+        let label = self.text[span.range.clone()].to_string();
+        let tooltip = SharedString::from(match value {
+            Some(resolved) => {
+                format!(
+                    "{} = {resolved}\n{}",
+                    span.name,
+                    t!("request.path_variable.origin")
+                )
+            }
+            None => format!("{label}\n{}", t!("request.path_variable.empty")),
+        });
+        let mut chip = div()
+            .id(("url-bar-path-chip", span.range.start))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(VariableChip::new(label, defined));
+        if let Some(handler) = &self.on_path_chip_click {
+            let handler = handler.clone();
+            let name = span.name.clone();
+            chip = chip.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                handler(name.clone(), window, cx);
+            });
+        }
+        chip.into_any_element()
     }
 }
 

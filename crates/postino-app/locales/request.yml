@@ -15,6 +15,26 @@ _version: 2
   es: "Clave"
   gl: "Chave"
   it: "Chiave"
+"request.params.query":
+  en: "Query Params"
+  es: "Parámetros de consulta"
+  gl: "Parámetros de consulta"
+  it: "Parametri di query"
+"request.params.path":
+  en: "Path Variables"
+  es: "Variables de ruta"
+  gl: "Variables de ruta"
+  it: "Variabili di percorso"
+"request.path_variable.empty":
+  en: "No value set (click to edit in Params)"
+  es: "Sin valor definido (clic para editar en Parámetros)"
+  gl: "Sen valor definido (clic para editar en Parámetros)"
+  it: "Nessun valore impostato (clic per modificare in Parametri)"
+"request.path_variable.origin":
+  en: "Path variable"
+  es: "Variable de ruta"
+  gl: "Variable de ruta"
+  it: "Variabile di percorso"
 "request.body.none":
   en: "None"
   es: "Ninguno"

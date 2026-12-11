@@ -100,9 +100,9 @@ line starting with `::: ` (three colons and a space): `::: <kind> [argument]`.
   right after the header block or between two sections.
 - Each section kind may appear **at most once**. A second `::: query`, or a second `::: body`
   even with a different type argument, is `duplicated section`.
-- An unrecognized kind is `unknown section kind`. The only recognized kinds are `query`, `auth`,
-  `body`, `pre`, `post` and `docs`.
-- `query`, `pre`, `post` and `docs` take no argument; giving one (`::: pre extra`) is
+- An unrecognized kind is `unknown section kind`. The only recognized kinds are `query`, `path`,
+  `auth`, `body`, `pre`, `post` and `docs`.
+- `query`, `path`, `pre`, `post` and `docs` take no argument; giving one (`::: pre extra`) is
   `section "pre" does not take an argument`.
 - `body` requires exactly one argument, its type: `json`, `text`, `xml`, `form` or `multipart`. No argument at
   all is `missing body type`; any other word is `unknown body type`.
@@ -113,12 +113,15 @@ line starting with `::: ` (three colons and a space): `::: <kind> [argument]`.
   multi-paragraph `docs` section can have blank lines between paragraphs; only the ones right
   before the next marker or EOF are trimmed).
 
-### 5.1 `query`
+### 5.1 `query` and `path`
 
 Lines are `key = value`, split on the first `=`, both sides trimmed. A `#` prefix (with optional
 following spaces) disables the entry, same convention as headers. A line without `=` is a key
 with an empty value (`verbose` alone becomes the key `verbose` with value `""`). Blank lines
 inside the section are ignored and produce no entry.
+
+`path` holds the values for `:name` path variables in the URL path; when enabled and non-empty,
+each entry replaces matching `:name` segments when the request is resolved.
 
 ### 5.2 `auth <type>`
 
@@ -198,9 +201,9 @@ Free-form Markdown notes, raw text, not interpreted by Postino itself.
 ## 6. Canonical serialization order
 
 The serializer always writes, in this exact order: request line, headers, then (only if there is
-at least one non-empty section) a blank line followed by the sections `query`, `auth`, `body`,
-`pre`, `post`, `docs` in that fixed order, each pair of sections separated by exactly one blank line. The
-file always ends with a single trailing `\n`.
+at least one non-empty section) a blank line followed by the sections `path`, `query`, `auth`,
+`body`, `pre`, `post`, `docs` in that fixed order, each pair of sections separated by exactly one
+blank line. The file always ends with a single trailing `\n`.
 
 An important detail: **the blank line that separates the header block from the sections is only
 written when there is at least one section to write.** A request with no query, no body, no

@@ -11,15 +11,15 @@ description: Methods, URLs, query parameters, headers, JSON, XML, text and form 
 
 <h2>URL</h2>
 <p>Type the full URL: <code>https://api.example.com/v1/users</code>. Without a scheme, Postino sends it over plain HTTP, so <code>localhost:8080/users</code> is sent as <code>http://localhost:8080/users</code>; type <code>https://</code> when you need it. A URL that starts with a variable with no value, such as <code>{{baseUrl}}/users</code> with no environment selected, is left as it is, since the variable usually holds the scheme. The file keeps the URL as you typed it. Use <code>{{variables}}</code> anywhere in it, typically for the host: <code>{{baseUrl}}/v1/users</code>. Type <code>{{</code> or press <kbd>Ctrl</kbd> <kbd>Space</kbd> to pick a variable from a menu, see <a href="environments.html#autocompleting-variables">autocompleting variables</a>. Variables are drawn as chips. A chip for a variable that does not resolve in the active environment is red; click it to define the variable. See <a href="environments.html#defining-a-variable-from-a-request">defining a variable from a request</a>.</p>
-<p>The URL may already include a query string (<code>/search?q=books</code>). Entries from the Params tab are appended to it when the request is sent.</p>
+<p>You can also use <code>:name</code> path variables in the URL path, such as <code>{{baseUrl}}/api/v3/titles/:type/:id</code>. Path variables with a value are highlighted as accent chips, and empty ones appear in red; click a path chip to jump to its value in the Params tab. The URL may already include a query string (<code>/search?q=books</code>); entries from Query Params are appended to it when the request is sent.</p>
 
 <h2>Query parameters</h2>
-<p>The <strong>Params</strong> tab is a table of keys and values. Click <strong>Add</strong> to add a row, the checkbox to switch a row off without deleting it, and the remove button to delete it. Pressing <kbd>Tab</kbd> in the value of the last row also adds a row and puts the cursor in its key, unless that last row is still empty. Click the <strong>Key</strong> or <strong>Value</strong> header to sort the rows by that column, from A to Z, and click it again for Z to A. Sorting moves the rows themselves, so it changes the order in which they are sent and saved; numbers inside names sort by value, so <code>item2</code> comes before <code>item10</code>. An arrow next to the header shows the order until you edit the rows out of it. The Headers and Form tables work the same way.</p>
+<p>The <strong>Params</strong> tab separates <strong>Query Params</strong> and (when the URL path contains <code>:name</code> placeholders) <strong>Path Variables</strong>. The <strong>Query Params</strong> group is a table of keys and values. Click <strong>Add</strong> to add a row, the checkbox to switch a row off without deleting it, and the remove button to delete it. Pressing <kbd>Tab</kbd> in the value of the last row also adds a row and puts the cursor in its key, unless that last row is still empty. Click the <strong>Key</strong> or <strong>Value</strong> header to sort the rows by that column, from A to Z, and click it again for Z to A. Sorting moves the rows themselves, so it changes the order in which they are sent and saved; numbers inside names sort by value, so <code>item2</code> comes before <code>item10</code>. An arrow next to the header shows the order until you edit the rows out of it. The Headers and Form tables work the same way.</p>
 <ul>
     <li>Enabled rows are appended to the URL when the request is sent, in table order, with <code>?</code> or <code>&amp;</code> as needed.</li>
     <li>Keys and values are percent-encoded for you, after variables are replaced. Write <code>q = rust books</code>, and <code>q=rust%20books</code> is sent.</li>
     <li>A row with a key and no value is sent as <code>key=</code>.</li>
-    <li>Editing the URL by hand does not change the Params table, and the table does not rewrite the URL bar. The two are combined only when sending.</li>
+    <li>Editing the URL's query string by hand does not change Query Params, and Query Params does not rewrite the URL bar. The two are combined only when sending.</li>
 </ul>
 ```postino title="books/search.postino"
 GET {{baseUrl}}/books
@@ -30,6 +30,21 @@ limit = 20
 # inStock = true
 ```
 <p>In the file, a disabled row is a line starting with <code>#</code>. The request above is sent as <code>GET {{baseUrl}}/books?genre=science-fiction&amp;limit=20</code>.</p>
+
+<h2 id="path-variables">Path variables</h2>
+<p>Any <code>:name</code> segment in the URL path (after the host/port and before <code>?</code> or <code>#</code>) automatically adds a row under <strong>Path Variables</strong> in the <strong>Params</strong> tab, keeping its value if it already existed and removing rows whose placeholder is deleted from the URL. When the URL has no path variables, the Path Variables group stays hidden.</p>
+<ul>
+    <li>The key column mirrors the placeholder name from the URL and is read-only.</li>
+    <li>The value column supports <code>{{variables}}</code> and <a href="template-functions.html">template functions</a>, with the same chips and autocompletion as Query Params.</li>
+    <li>When sent, each non-empty value replaces its matching <code>:name</code> segment in the path; an empty path variable leaves <code>:name</code> as written.</li>
+</ul>
+```postino title="titles/detail.postino"
+GET {{baseUrl}}/api/v3/titles/:type/:id
+
+::: path
+type = movie
+id = {{titleId}}
+```
 
 <h2>Headers</h2>
 <p>The <strong>Headers</strong> tab works like Params: add rows, switch them on and off, remove them. Header names and values can contain variables. In the file, headers are the lines right after the request line, written as <code>Name: value</code>, and a disabled header starts with <code>#</code>:</p>
@@ -161,7 +176,7 @@ file = @fixtures/invoice.pdf
 <ol class="steps">
     <li><strong>Variables.</strong> Collects the active environment and the variables set by scripts during this session.</li>
     <li><strong>Pre-request script.</strong> Runs it, if any. An error here stops the run and the request is not sent.</li>
-    <li><strong>Interpolation.</strong> Replaces every <code>{{ }}</code> marker in the URL, query, headers and body, adds <code>http://</code> to a URL without a scheme, and appends the query parameters.</li>
+    <li><strong>Interpolation.</strong> Replaces every <code>{{ }}</code> marker in the URL, path variables, query, headers and body, adds <code>http://</code> to a URL without a scheme, substitutes non-empty <code>:name</code> path variables, and appends the query parameters.</li>
     <li><strong>HTTP.</strong> Sends the request and reads the response.</li>
     <li><strong>Post-response script.</strong> Runs it, if any. An error here is reported, but the response is still shown.</li>
 </ol>

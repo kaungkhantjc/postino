@@ -16,6 +16,7 @@ mod key_value;
 pub mod log_safe;
 mod method;
 mod oauth;
+mod path;
 mod request;
 mod response;
 
@@ -34,6 +35,7 @@ pub use oauth::{
     ClientAuth, DEFAULT_TOKEN_PARAM, DEFAULT_TOKEN_PREFIX, ExtraParam, OAuthGrant, OAuthProfile,
     OAuthRedirect, ParamTarget, TokenPlacement, valid_profile_name,
 };
+pub use path::{PathSpan, path_spans, sync_path_params};
 pub use request::Request;
 pub use response::{
     ConsoleLevel, ConsoleLine, ResolvedBody, ResolvedField, ResolvedRequest, Response, ScriptStage,

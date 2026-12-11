@@ -42,8 +42,9 @@ use crate::views::components::NeutralButtonExt;
 use crate::views::components::variable_chip::highlight_style;
 use crate::views::components::variable_line::RequestHistory;
 use crate::views::components::{
-    GhostButton, InlineMessage, InlineMessageKind, KeyValueRow, KeyValueTable, PrimaryButton,
-    SegmentedControl, SegmentedItem, UnderlineTabItem, UnderlineTabs, UrlBar, VariableField,
+    EditableCell, EditableColumn, EditableRow, EditableTable, GhostButton, InlineMessage,
+    InlineMessageKind, KeyValueRow, KeyValueTable, PrimaryButton, SectionLabel, SegmentedControl,
+    SegmentedItem, UnderlineTabItem, UnderlineTabs, UrlBar, VariableField,
 };
 use crate::views::script_completion::{ScriptCompletionData, script_items, script_trigger};
 use crate::views::variable_hover::BodyMarkers;
@@ -66,6 +67,8 @@ pub(crate) enum RowKind {
     Headers,
     /// The `::: query` section.
     Query,
+    /// The `::: path` section.
+    Path,
     /// A `Body::Form`'s fields.
     Form,
 }
@@ -334,6 +337,10 @@ pub(crate) struct RequestEditorEntities {
     method_input: Option<Entity<InputState>>,
     headers: KeyValueTableEntities,
     query: KeyValueTableEntities,
+    path: KeyValueTableEntities,
+    /// The keys `path` was built for, tracked apart from [`BuildKey`] so typing `:name` in the
+    /// URL bar rebuilds only the Path Variables rows without rebuilding `url` and losing focus.
+    built_path_keys: Vec<String>,
     form: KeyValueTableEntities,
     /// The inputs of the Auth tab, one per field of the request's auth kind, in display order.
     pub(crate) auth: Vec<(AuthField, Entity<InputState>)>,
@@ -394,9 +401,7 @@ impl RequestEditorEntities {
         if self.built_for.as_ref().map(|built| built.tab_id.as_str()) != Some(tab_id) {
             self.last_sort.clear();
         }
-        if std::mem::take(&mut self.resync_values) && !rebuilt {
-            self.resync_values(request, window, cx);
-        }
+        let resync = std::mem::take(&mut self.resync_values);
         if rebuilt {
             self.rebuild(tab_id, request, show_auth_secrets, window, cx);
             self.built_for = Some(key);
@@ -405,6 +410,16 @@ impl RequestEditorEntities {
                 && let Some(row) = self.table(kind).rows.get(index)
             {
                 row.key.update(cx, |state, cx| state.focus(window, cx));
+            }
+        } else {
+            let path_keys: Vec<String> = request.path.iter().map(|row| row.key.clone()).collect();
+            if self.built_path_keys != path_keys {
+                self.path =
+                    KeyValueTableEntities::build(tab_id, &request.path, RowKind::Path, window, cx);
+                self.built_path_keys = path_keys;
+            }
+            if resync {
+                self.resync_values(request, window, cx);
             }
         }
 
@@ -432,6 +447,7 @@ impl RequestEditorEntities {
         for (kind, rows) in [
             (RowKind::Headers, request.headers.as_slice()),
             (RowKind::Query, request.query.as_slice()),
+            (RowKind::Path, request.path.as_slice()),
             (RowKind::Form, form),
         ] {
             for (entities, row) in self.table(kind).rows.iter().zip(rows) {
@@ -474,6 +490,7 @@ impl RequestEditorEntities {
         match kind {
             RowKind::Headers => &self.headers,
             RowKind::Query => &self.query,
+            RowKind::Path => &self.path,
             RowKind::Form => &self.form,
         }
     }
@@ -497,7 +514,9 @@ impl RequestEditorEntities {
                 move |view, entity, event: &InputEvent, cx| match event {
                     InputEvent::Change => {
                         let value = entity.read(cx).value().to_string();
-                        view.edit_request(&tab_id, Some("url"), cx, |request| request.url = value);
+                        view.edit_request(&tab_id, Some("url"), cx, |request| {
+                            request_edit::set_url_and_sync_path(request, value);
+                        });
                         view.on_completion_field_changed(CompletionField::Url, cx);
                     }
                     InputEvent::Blur => view.on_completion_field_blurred(CompletionField::Url, cx),
@@ -536,6 +555,9 @@ impl RequestEditorEntities {
             KeyValueTableEntities::build(tab_id, &request.headers, RowKind::Headers, window, cx);
         self.query =
             KeyValueTableEntities::build(tab_id, &request.query, RowKind::Query, window, cx);
+        self.path =
+            KeyValueTableEntities::build(tab_id, &request.path, RowKind::Path, window, cx);
+        self.built_path_keys = request.path.iter().map(|row| row.key.clone()).collect();
         self.form = match &request.body {
             Body::Form(rows) | Body::Multipart(rows) => {
                 KeyValueTableEntities::build(tab_id, rows, RowKind::Form, window, cx)
@@ -653,6 +675,7 @@ fn rows_for_mut(request: &mut Request, kind: RowKind) -> Option<&mut Vec<KeyValu
     match kind {
         RowKind::Headers => Some(&mut request.headers),
         RowKind::Query => Some(&mut request.query),
+        RowKind::Path => Some(&mut request.path),
         RowKind::Form => match &mut request.body {
             Body::Form(rows) | Body::Multipart(rows) => Some(rows),
             _ => None,
@@ -845,6 +868,7 @@ impl AppView {
             .map(|request| match kind {
                 RowKind::Headers => request.headers.len(),
                 RowKind::Query => request.query.len(),
+                RowKind::Path => request.path.len(),
                 RowKind::Form => match &request.body {
                     Body::Form(rows) | Body::Multipart(rows) => rows.len(),
                     _ => 0,
@@ -896,7 +920,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let editor = &self.request_editor;
-        for table in [&editor.headers, &editor.query, &editor.form] {
+        for table in [&editor.headers, &editor.query, &editor.path, &editor.form] {
             for row in &table.rows {
                 row.key.update(cx, |input, cx| {
                     input.set_placeholder(t!("request.kv.key"), window, cx);
@@ -1064,6 +1088,7 @@ impl AppView {
         let app_focus_handle = self.focus_handle.clone();
         let chip_click_weak = weak.clone();
         let chip_context = context.clone();
+        let path_click_weak = weak.clone();
         let url_bar = UrlBar::new(
             request.method.clone(),
             request.url.clone(),
@@ -1071,6 +1096,7 @@ impl AppView {
             context,
             url_input,
         )
+        .path_params(request.path.clone())
         .editing_method(editing_method_input)
         .history(request_history(&weak))
         .on_escape(move |window, cx| app_focus_handle.focus(window, cx))
@@ -1094,6 +1120,9 @@ impl AppView {
                 let _ = chip_click_weak
                     .update(cx, |view, cx| view.define_variables(vec![name], window, cx));
             }
+        })
+        .on_path_chip_click(move |name, window, cx| {
+            let _ = path_click_weak.update(cx, |view, cx| view.focus_path_param(&name, window, cx));
         });
 
         let sending = self.is_sending(tab_id);
@@ -1149,7 +1178,8 @@ impl AppView {
     fn render_request_tab_bar(&self, request: &Request, cx: &Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
         let active = self.active_request_tab;
-        let enabled_params = request.query.iter().filter(|row| row.enabled).count();
+        let enabled_params = request.query.iter().filter(|row| row.enabled).count()
+            + request.path.iter().filter(|row| row.enabled).count();
         let enabled_headers = request.headers.iter().filter(|row| row.enabled).count();
 
         let mut bar = UnderlineTabs::new("request-tabs");
@@ -1192,13 +1222,7 @@ impl AppView {
         cx: &Context<Self>,
     ) -> AnyElement {
         match self.active_request_tab {
-            RequestTab::Params => self.render_key_value_table(
-                tab_id,
-                RowKind::Query,
-                &request.query,
-                &self.request_editor.query,
-                cx,
-            ),
+            RequestTab::Params => self.render_params_tab(tab_id, request, cx),
             RequestTab::Headers => self.render_headers_tab(tab_id, request, cx),
             RequestTab::Auth => self.render_auth_tab(tab_id, request, cx),
             RequestTab::Body => self.render_body_tab(tab_id, request, cx),
@@ -1554,6 +1578,66 @@ impl AppView {
         v_flex().gap_2().child(block).child(own).into_any_element()
     }
 
+    /// Renders the Params tab: Query Params, plus Path Variables below it when the URL defines any.
+    fn render_params_tab(
+        &self,
+        tab_id: &str,
+        request: &Request,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let query = v_flex()
+            .gap_2()
+            .child(SectionLabel::new(t!("request.params.query")))
+            .child(self.render_key_value_table(
+                tab_id,
+                RowKind::Query,
+                &request.query,
+                &self.request_editor.query,
+                cx,
+            ));
+        if request.path.is_empty() {
+            return query.into_any_element();
+        }
+        let path = v_flex()
+            .gap_2()
+            .child(SectionLabel::new(t!("request.params.path")))
+            .child(self.render_path_params_table(request, cx));
+        v_flex().gap_4().child(query).child(path).into_any_element()
+    }
+
+    /// Renders the read-only key, editable value table for `request.path`.
+    fn render_path_params_table(&self, request: &Request, cx: &Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let palette = cx.palette();
+        let context = self.request_editor.variable_context.clone();
+        let rows: Vec<EditableRow> = request
+            .path
+            .iter()
+            .zip(self.request_editor.path.rows.iter())
+            .enumerate()
+            .map(|(index, (row, row_entities))| {
+                let value = VariableField::new(
+                    format!("kv-{}-{index}-value", RowKind::Path as u8),
+                    row_entities.value.clone(),
+                    row.value.clone(),
+                    context.clone(),
+                )
+                .on_chip_click(define_variable_click(&weak, &context))
+                .history(request_history(&weak));
+                EditableRow::new([
+                    EditableCell::text(row.key.clone()).color(palette.accent_text),
+                    EditableCell::element(value),
+                ])
+            })
+            .collect();
+        EditableTable::new([
+            EditableColumn::fixed(t!("request.kv.key"), 220.0),
+            EditableColumn::flex(t!("common.value")),
+        ])
+        .rows(rows)
+        .into_any_element()
+    }
+
     /// Renders an editable key-value table (Params, Headers or Form body): one row per entry,
     /// each with an enable checkbox, a key input, a value input and a remove button, plus an
     /// "Add" button at the end.
@@ -1752,7 +1836,7 @@ impl AppView {
         if let Some((field, _)) = editor.auth.iter().find(|(_, input)| focused(input)) {
             return Some(CompletionField::Auth(*field));
         }
-        [RowKind::Query, RowKind::Headers, RowKind::Form]
+        [RowKind::Query, RowKind::Path, RowKind::Headers, RowKind::Form]
             .into_iter()
             .find_map(|kind| {
                 let index = editor
@@ -1764,6 +1848,22 @@ impl AppView {
             })
     }
 
+    /// Switches to the Params tab and focuses the value input of path variable `name`.
+    fn focus_path_param(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_request_tab = RequestTab::Params;
+        if let Some(index) = self
+            .state
+            .tabs
+            .active()
+            .and_then(|tab| tab.request())
+            .and_then(|request| request.path.iter().position(|row| row.key == name))
+            && let Some(row) = self.request_editor.path.rows.get(index)
+        {
+            row.value.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     /// Whether the focus is in one of the request editor's single-line fields: the URL, the
     /// custom method, a table cell or an Auth field. Undo and redo there use the tab's history;
     /// the multi-line editors (body, scripts, docs) keep their own.
@@ -1773,7 +1873,7 @@ impl AppView {
         editor.url.as_ref().is_some_and(focused)
             || editor.method_input.as_ref().is_some_and(focused)
             || editor.auth.iter().any(|(_, input)| focused(input))
-            || [RowKind::Headers, RowKind::Query, RowKind::Form]
+            || [RowKind::Headers, RowKind::Query, RowKind::Path, RowKind::Form]
                 .into_iter()
                 .flat_map(|kind| editor.table(kind).rows.iter())
                 .any(|row| focused(&row.key) || focused(&row.value))

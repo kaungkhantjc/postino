@@ -302,7 +302,7 @@ fn map_request(
     let mut issues = Vec::new();
     let warnings = &mut mapping.warnings;
     let method = parse_method(request.method.as_deref().unwrap_or("GET"));
-    let (url, query) = map_url(request.url.as_ref(), path, warnings);
+    let (url, query, path_params) = map_url(request.url.as_ref(), path, warnings);
 
     let mut headers = Vec::new();
     for header in request.header.iter().flatten() {
@@ -345,6 +345,7 @@ fn map_request(
             url,
             headers,
             query,
+            path: path_params,
             auth,
             body,
             pre_script,
@@ -391,17 +392,18 @@ fn map_url(
     url: Option<&RawUrl>,
     path: &str,
     warnings: &mut Vec<String>,
-) -> (String, Vec<KeyValue>) {
+) -> (String, Vec<KeyValue>, Vec<KeyValue>) {
     let Some(url) = url else {
         warnings.push(format!(
             "{path}: request has no URL, imported with an empty URL"
         ));
-        return (String::new(), Vec::new());
+        return (String::new(), Vec::new(), Vec::new());
     };
     match url {
         RawUrl::Raw(raw) => {
             let (base, query_string) = split_query_string(raw);
-            (base, parse_query_string(&query_string))
+            let path_params = postino_core::sync_path_params(&base, &[]);
+            (base, parse_query_string(&query_string), path_params)
         }
         RawUrl::Detailed(detailed) => map_detailed_url(detailed, path, warnings),
     }
@@ -412,11 +414,11 @@ fn map_detailed_url(
     detailed: &RawUrlDetailed,
     path: &str,
     warnings: &mut Vec<String>,
-) -> (String, Vec<KeyValue>) {
+) -> (String, Vec<KeyValue>, Vec<KeyValue>) {
     let raw = detailed.raw.clone().unwrap_or_default();
     let (base, query_string) = split_query_string(&raw);
-    if detailed.query.is_empty() {
-        (base, parse_query_string(&query_string))
+    let query = if detailed.query.is_empty() {
+        parse_query_string(&query_string)
     } else {
         let mut query = Vec::new();
         for param in &detailed.query {
@@ -429,8 +431,24 @@ fn map_detailed_url(
                 enabled: !param.disabled,
             });
         }
-        (base, query)
+        query
+    };
+    let mut declared_path = Vec::new();
+    for param in &detailed.variable {
+        let key = param.key.clone().unwrap_or_default();
+        if key.is_empty() {
+            continue;
+        }
+        let context = format!("{path}: path \"{key}\"");
+        let value = value_to_text(param.value.as_ref(), &context, warnings);
+        declared_path.push(KeyValue {
+            key,
+            value,
+            enabled: !param.disabled,
+        });
     }
+    let path_params = postino_core::sync_path_params(&base, &declared_path);
+    (base, query, path_params)
 }
 
 /// Splits a raw URL at its first `?`, returning `(url_without_query, query_string)`. When there

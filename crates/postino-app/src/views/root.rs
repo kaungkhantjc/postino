@@ -962,7 +962,7 @@ impl AppView {
                 // Only a genuinely new tab gets the `Body`-tab heuristic below: re-selecting an
                 // already open one keeps whatever tab the user last looked at, same as before.
                 let is_new_tab = self.state.tabs.index_of(&id).is_none();
-                let query_len = request.query.len();
+                let query_len = request.query.len() + request.path.len();
                 let has_body = !matches!(request.body, Body::None);
                 if is_new_tab {
                     log::debug!("opened tab {id}");

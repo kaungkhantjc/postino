@@ -93,6 +93,12 @@ impl BodyStash {
     }
 }
 
+/// Replaces `request.url` and syncs `request.path` against its `:name` path variables.
+pub fn set_url_and_sync_path(request: &mut Request, url: String) {
+    request.path = postino_core::sync_path_params(&url, &request.path);
+    request.url = url;
+}
+
 /// Switches `request.body` to `kind`, putting what the current body holds in `stash` and
 /// restoring what `stash` holds for `kind`.
 ///
@@ -470,5 +476,24 @@ mod tests {
         let edited = vec![kv("c", ""), kv("b", "")];
         assert_eq!(shown_sort(&edited, last), None);
         assert_eq!(shown_sort(&sorted, None), None);
+    }
+
+    #[test]
+    fn set_url_and_sync_path_adds_preserves_and_removes_path_params() {
+        let mut request = Request {
+            url: "{{base_url}}/titles/:type".to_string(),
+            path: vec![KeyValue::new("type", "movie")],
+            ..Request::default()
+        };
+        set_url_and_sync_path(
+            &mut request,
+            "{{base_url}}/titles/:type/:id".to_string(),
+        );
+        assert_eq!(
+            request.path,
+            vec![KeyValue::new("type", "movie"), KeyValue::new("id", "")]
+        );
+        set_url_and_sync_path(&mut request, "{{base_url}}/titles/:id".to_string());
+        assert_eq!(request.path, vec![KeyValue::new("id", "")]);
     }
 }

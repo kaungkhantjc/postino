@@ -112,6 +112,8 @@ pub(super) struct RawUrlDetailed {
     pub(super) raw: Option<String>,
     #[serde(default)]
     pub(super) query: Vec<RawQueryParam>,
+    #[serde(default)]
+    pub(super) variable: Vec<RawQueryParam>,
 }
 
 /// One entry of a `url.query` array.

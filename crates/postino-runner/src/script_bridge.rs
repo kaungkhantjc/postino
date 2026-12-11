@@ -66,6 +66,7 @@ pub(crate) fn apply_script_request(original: &Request, script_request: ScriptReq
         headers: merge_back(&original.headers, script_request.headers),
         body: body_from_script_text(&original.body, script_request.body),
         query: original.query.clone(),
+        path: original.path.clone(),
         auth: original.auth.clone(),
         pre_script: original.pre_script.clone(),
         post_script: original.post_script.clone(),

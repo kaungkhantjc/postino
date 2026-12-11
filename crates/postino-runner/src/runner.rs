@@ -682,7 +682,12 @@ fn push_token_vars(vars: &mut Vec<KeyValue>, profile: &str, token: &postino_oaut
 /// The profiles the `oauthToken()` calls of `request` name, in order, without repeats.
 fn oauth_token_profiles(request: &Request, vars: &VarScope) -> Vec<String> {
     let mut texts: Vec<&str> = vec![request.url.as_str()];
-    for entry in request.headers.iter().chain(request.query.iter()) {
+    for entry in request
+        .headers
+        .iter()
+        .chain(request.query.iter())
+        .chain(request.path.iter())
+    {
         if entry.enabled {
             texts.push(&entry.key);
             texts.push(&entry.value);

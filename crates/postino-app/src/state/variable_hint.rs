@@ -171,6 +171,21 @@ impl VariableContext {
         interpolate(&format!("{{{{{name}}}}}"), &scope).text
     }
 
+    /// Interpolates any `{{ }}` markers inside `text` against the active session, collection, and
+    /// environment layers, for path variable tooltips.
+    pub fn resolve_text(&self, text: &str) -> String {
+        if !text.contains("{{") {
+            return text.to_string();
+        }
+        let scope = VarScope {
+            request_vars: &[],
+            session_env: &self.session_vars,
+            collection_vars: &self.collection_vars,
+            environment: &self.environment_vars,
+        };
+        interpolate(text, &scope).text
+    }
+
     /// Whether `span` is drawn as defined.
     pub fn is_defined(&self, span: &VariableSpan) -> bool {
         self.state(span).is_defined()

@@ -35,6 +35,7 @@ pub(crate) fn resolve(
     let interpolated_url = interpolate(&request.url, scope);
     warnings.extend(interpolated_url.warnings);
     let url = with_default_scheme(interpolated_url.text);
+    let url = substitute_path_params(url, &request.path, scope, &mut warnings);
 
     let mut headers = resolve_fields(&request.headers, scope, &mut warnings);
     let mut auth_query = None;
@@ -239,6 +240,48 @@ fn has_scheme(url: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Substitutes enabled, non-empty `::: path` entries for matching `:name` segments in `url`'s
+/// path, interpolating any `{{ }}` markers in their values. Empty or missing entries leave `:name`
+/// untouched.
+fn substitute_path_params(
+    url: String,
+    path: &[KeyValue],
+    scope: &VarScope,
+    warnings: &mut Vec<TemplateWarning>,
+) -> String {
+    if path.is_empty() || !url.contains(':') {
+        return url;
+    }
+    let spans = postino_core::path_spans(&url);
+    if spans.is_empty() {
+        return url;
+    }
+    let mut values: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    for entry in path.iter().filter(|entry| entry.enabled) {
+        if spans.iter().any(|span| span.name == entry.key) {
+            let interpolated = interpolate(&entry.value, scope);
+            warnings.extend(interpolated.warnings);
+            if !interpolated.text.is_empty() {
+                values.insert(entry.key.as_str(), interpolated.text);
+            }
+        }
+    }
+    if values.is_empty() {
+        return url;
+    }
+    let mut out = String::with_capacity(url.len());
+    let mut cursor = 0;
+    for span in spans {
+        if let Some(value) = values.get(span.name.as_str()) {
+            out.push_str(&url[cursor..span.range.start]);
+            out.push_str(value);
+            cursor = span.range.end;
+        }
+    }
+    out.push_str(&url[cursor..]);
+    out
 }
 
 /// Interpolates the enabled entries of `fields` (both key and value), skipping disabled ones.
@@ -623,6 +666,26 @@ mod tests {
     fn an_empty_url_stays_empty() {
         let (resolved, _) = resolve(&base_request(""), &scope());
         assert_eq!(resolved.url, "");
+    }
+
+    #[test]
+    fn path_variables_are_substituted_with_interpolation_and_empty_stays_literal() {
+        let env = [
+            KeyValue::new("base", "https://api.test"),
+            KeyValue::new("kind", "movie"),
+        ];
+        let scope = VarScope {
+            environment: &env,
+            ..VarScope::default()
+        };
+        let mut request = base_request("{{base}}/v3/titles/:type/:id");
+        request.path = vec![
+            KeyValue::new("type", "{{kind}}"),
+            KeyValue::new("id", ""),
+        ];
+        let (resolved, warnings, _) = super::resolve(&request, &scope, MultipartFiles::Names);
+        assert!(warnings.is_empty());
+        assert_eq!(resolved.url, "https://api.test/v3/titles/movie/:id");
     }
 
     #[test]

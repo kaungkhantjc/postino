@@ -61,6 +61,7 @@ impl Snapshot {
         request.url.len()
             + rows(&request.headers)
             + rows(&request.query)
+            + rows(&request.path)
             + body
             + auth
             + request.pre_script.len()
