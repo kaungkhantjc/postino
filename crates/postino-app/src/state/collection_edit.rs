@@ -89,6 +89,11 @@ impl CollectionEditTab {
         self.settings != self.original
     }
 
+    /// The settings as last loaded from or saved to disk.
+    pub fn saved_settings(&self) -> &CollectionSettings {
+        &self.original
+    }
+
     /// Records the current settings as saved on disk.
     pub fn mark_saved(&mut self) {
         self.original = self.settings.clone();

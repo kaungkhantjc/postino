@@ -44,6 +44,15 @@ pub enum TabKind {
     WhatsNew,
 }
 
+/// Whether the file backing an open tab changed or was removed on disk outside Postino.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalChange {
+    /// The file on disk differs from the tab's saved baseline.
+    Modified,
+    /// The file no longer exists on disk.
+    Deleted,
+}
+
 /// One open tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenTab {
@@ -75,9 +84,32 @@ pub struct OpenTab {
     /// Ctrl+S writes it to `project.toml` together with the request. `None` when the panel
     /// changed nothing.
     pub profile_draft: Option<postino_core::OAuthProfile>,
+    /// Set when the underlying file changed or was deleted on disk while this tab was dirty (or
+    /// deleted while clean). Cleared on save, reload, or user dismissal.
+    pub external_change: Option<ExternalChange>,
 }
 
 impl OpenTab {
+    /// Whether this tab has unsaved edits compared against its saved baseline (rather than
+    /// relying solely on the `dirty` boolean).
+    pub fn is_dirty_from_baseline(&self) -> bool {
+        match &self.kind {
+            TabKind::Request(_) => {
+                self.history
+                    .as_ref()
+                    .map_or(self.dirty, EditHistory::is_dirty)
+                    || self.profile_draft.is_some()
+            }
+            TabKind::Collection(edit) => edit.is_dirty(),
+            TabKind::Environment(edit) => edit.is_dirty(),
+            TabKind::LoadTest(_)
+            | TabKind::Welcome(_)
+            | TabKind::Diff(_)
+            | TabKind::Log(_)
+            | TabKind::WhatsNew => false,
+        }
+    }
+
     /// This tab's request, if it is a [`TabKind::Request`].
     pub fn request(&self) -> Option<&Request> {
         match &self.kind {
@@ -516,6 +548,7 @@ impl TabsState {
             history,
             revision: 0,
             profile_draft: None,
+            external_change: None,
         });
         let index = self.open.len() - 1;
         self.active = Some(index);
@@ -608,6 +641,7 @@ impl TabsState {
         if let Some(tab) = self.open.get_mut(index) {
             tab.dirty = false;
             tab.profile_draft = None;
+            tab.external_change = None;
             if let Some(history) = &mut tab.history {
                 history.mark_saved();
             }
@@ -615,6 +649,192 @@ impl TabsState {
                 edit.mark_saved();
             }
         }
+    }
+
+    /// Clears any external-change conflict banner on the tab at `index`.
+    pub fn dismiss_external_change(&mut self, index: usize) {
+        if let Some(tab) = self.open.get_mut(index) {
+            tab.external_change = None;
+        }
+    }
+
+    /// Reconciles an open [`TabKind::Request`] tab against `disk` (`Ok(request)` when present,
+    /// `Err(true)` when deleted on disk, `Err(false)` on transient read/parse errors).
+    ///
+    /// - Clean tabs reload automatically when disk differs and return `true` (caller must
+    ///   invalidate editor entities).
+    /// - Dirty tabs never overwrite unsaved edits; they set `external_change` when disk differs
+    ///   from their saved baseline.
+    pub fn sync_request_from_disk(&mut self, index: usize, disk: Result<Request, bool>) -> bool {
+        let Some(tab) = self.open.get_mut(index) else {
+            return false;
+        };
+        if !matches!(tab.kind, TabKind::Request(_)) {
+            return false;
+        }
+        let dirty = tab.is_dirty_from_baseline();
+        match disk {
+            Ok(disk_request) => {
+                if !dirty {
+                    if tab.request() == Some(&disk_request) {
+                        tab.external_change = None;
+                        return false;
+                    }
+                    replace_request_tab(tab, disk_request);
+                    true
+                } else {
+                    let matches_baseline = tab
+                        .history
+                        .as_ref()
+                        .and_then(EditHistory::saved_request)
+                        .is_some_and(|saved| *saved == disk_request);
+                    tab.external_change = if matches_baseline {
+                        None
+                    } else {
+                        Some(ExternalChange::Modified)
+                    };
+                    false
+                }
+            }
+            Err(true) => {
+                tab.external_change = Some(ExternalChange::Deleted);
+                false
+            }
+            Err(false) => false,
+        }
+    }
+
+    /// Force-reloads a [`TabKind::Request`] tab from `disk_request`, discarding unsaved edits.
+    pub fn force_reload_request(&mut self, index: usize, disk_request: Request) -> bool {
+        let Some(tab) = self.open.get_mut(index) else {
+            return false;
+        };
+        if !matches!(tab.kind, TabKind::Request(_)) {
+            return false;
+        }
+        replace_request_tab(tab, disk_request);
+        true
+    }
+
+    /// Reconciles an open [`TabKind::Collection`] tab against `disk` (`Ok(settings)` when the
+    /// folder exists, `Err(true)` when deleted, `Err(false)` on transient errors).
+    pub fn sync_collection_from_disk(
+        &mut self,
+        index: usize,
+        disk: Result<postino_core::CollectionSettings, bool>,
+    ) -> bool {
+        let Some(tab) = self.open.get_mut(index) else {
+            return false;
+        };
+        if !matches!(tab.kind, TabKind::Collection(_)) {
+            return false;
+        }
+        let dirty = tab.is_dirty_from_baseline();
+        match disk {
+            Ok(disk_settings) => {
+                if !dirty {
+                    if tab
+                        .collection()
+                        .is_some_and(|edit| edit.settings == disk_settings)
+                    {
+                        tab.external_change = None;
+                        return false;
+                    }
+                    replace_collection_tab(tab, disk_settings);
+                    true
+                } else {
+                    let matches_baseline = tab
+                        .collection()
+                        .is_some_and(|edit| *edit.saved_settings() == disk_settings);
+                    tab.external_change = if matches_baseline {
+                        None
+                    } else {
+                        Some(ExternalChange::Modified)
+                    };
+                    false
+                }
+            }
+            Err(true) => {
+                tab.external_change = Some(ExternalChange::Deleted);
+                false
+            }
+            Err(false) => false,
+        }
+    }
+
+    /// Force-reloads a [`TabKind::Collection`] tab from `disk_settings`, discarding unsaved edits.
+    pub fn force_reload_collection(
+        &mut self,
+        index: usize,
+        disk_settings: postino_core::CollectionSettings,
+    ) -> bool {
+        let Some(tab) = self.open.get_mut(index) else {
+            return false;
+        };
+        if !matches!(tab.kind, TabKind::Collection(_)) {
+            return false;
+        }
+        replace_collection_tab(tab, disk_settings);
+        true
+    }
+
+    /// Reconciles an open [`TabKind::Environment`] tab against `disk` (`Ok(layers)` when present,
+    /// `Err(true)` when deleted, `Err(false)` on transient errors).
+    pub fn sync_environment_from_disk(
+        &mut self,
+        index: usize,
+        disk: Result<postino_workspace::EnvLayers, bool>,
+    ) -> bool {
+        let Some(tab) = self.open.get_mut(index) else {
+            return false;
+        };
+        if !matches!(tab.kind, TabKind::Environment(_)) {
+            return false;
+        }
+        let dirty = tab.is_dirty_from_baseline();
+        match disk {
+            Ok(layers) => {
+                let matches = tab
+                    .environment()
+                    .is_some_and(|edit| edit.matches_disk(&layers));
+                if !dirty {
+                    if matches {
+                        tab.external_change = None;
+                        return false;
+                    }
+                    replace_environment_tab(tab, &layers);
+                    true
+                } else {
+                    tab.external_change = if matches {
+                        None
+                    } else {
+                        Some(ExternalChange::Modified)
+                    };
+                    false
+                }
+            }
+            Err(true) => {
+                tab.external_change = Some(ExternalChange::Deleted);
+                false
+            }
+            Err(false) => false,
+        }
+    }
+
+    /// Force-reloads a [`TabKind::Environment`] tab from `layers`, discarding unsaved edits.
+    pub fn force_reload_environment(
+        &mut self,
+        index: usize,
+        layers: &postino_workspace::EnvLayers,
+    ) -> bool {
+        let Some(tab) = self.open.get_mut(index) else {
+            return false;
+        };
+        if !matches!(tab.kind, TabKind::Environment(_)) {
+            return false;
+        }
+        replace_environment_tab(tab, layers);
+        true
     }
 
     /// Sets the dirty flag of the tab at `index`. Does nothing if out of range.
@@ -665,6 +885,52 @@ impl TabsState {
 fn matching_rest<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
     let rest = id.strip_prefix(prefix)?;
     (rest.is_empty() || rest.starts_with('/')).then_some(rest)
+}
+
+/// Replaces a [`TabKind::Request`] tab's state with `disk_request` and resets its saved baseline.
+fn replace_request_tab(tab: &mut OpenTab, disk_request: Request) {
+    tab.revision += 1;
+    tab.dirty = false;
+    tab.external_change = None;
+    tab.body_stash = BodyStash::default();
+    tab.auth_stash = AuthStash::default();
+    tab.profile_draft = None;
+    tab.history = Some(EditHistory::new(Snapshot {
+        request: disk_request.clone(),
+        body_stash: BodyStash::default(),
+        auth_stash: AuthStash::default(),
+    }));
+    if let TabKind::Request(request) = &mut tab.kind {
+        **request = disk_request;
+    }
+}
+
+/// Replaces a [`TabKind::Collection`] tab's settings with `disk_settings`, preserving active sub-tab.
+fn replace_collection_tab(tab: &mut OpenTab, disk_settings: postino_core::CollectionSettings) {
+    tab.revision += 1;
+    tab.dirty = false;
+    tab.external_change = None;
+    tab.auth_stash = AuthStash::default();
+    if let TabKind::Collection(edit) = &mut tab.kind {
+        let active_tab = edit.active_tab;
+        let mut reloaded = CollectionEditTab::new(edit.folder_id.clone(), disk_settings);
+        reloaded.active_tab = active_tab;
+        **edit = reloaded;
+    }
+}
+
+/// Replaces a [`TabKind::Environment`] tab's state with `layers`, preserving UI filter/scope/mask.
+fn replace_environment_tab(tab: &mut OpenTab, layers: &postino_workspace::EnvLayers) {
+    tab.revision += 1;
+    tab.dirty = false;
+    tab.external_change = None;
+    if let TabKind::Environment(edit) = &mut tab.kind {
+        let mut reloaded = EnvEditTab::load(&edit.name, layers);
+        reloaded.set_filter(&edit.filter);
+        reloaded.set_scope(edit.scope);
+        reloaded.show_secrets = edit.show_secrets;
+        **edit = reloaded;
+    }
 }
 
 #[cfg(test)]
@@ -1222,5 +1488,106 @@ mod tests {
         assert!(tabs.is_whats_new_active());
         let tab = tabs.active().expect("just opened");
         assert!(tab.request().is_none() && tab.welcome().is_none() && !tab.dirty);
+    }
+
+    #[test]
+    fn clean_request_tab_reloads_from_disk_and_dirty_tab_preserves_edits() {
+        let mut tabs = TabsState::default();
+        let initial = Request {
+            url: "https://example.com/v1".to_string(),
+            ..Request::default()
+        };
+        let ix = tabs.open("a.postino", initial.clone());
+
+        // Identical disk content does not rebuild.
+        assert!(!tabs.sync_request_from_disk(ix, Ok(initial)));
+        assert_eq!(tabs.get(ix).unwrap().external_change, None);
+
+        // Clean tab reloads automatically when disk changes.
+        let updated = Request {
+            url: "https://example.com/v2".to_string(),
+            ..Request::default()
+        };
+        assert!(tabs.sync_request_from_disk(ix, Ok(updated.clone())));
+        assert_eq!(tabs.get(ix).unwrap().request(), Some(&updated));
+        assert!(!tabs.get(ix).unwrap().dirty);
+
+        // Make the tab dirty (unsaved user edit).
+        let tab = tabs.get_mut(ix).unwrap();
+        tab.request_mut().unwrap().url = "https://example.com/unsaved".to_string();
+        tab.record_edit(Some("url"), Instant::now());
+        assert!(tab.is_dirty_from_baseline());
+
+        // External change on disk must NOT overwrite unsaved edits; sets conflict banner.
+        let external = Request {
+            url: "https://example.com/v3".to_string(),
+            ..Request::default()
+        };
+        assert!(!tabs.sync_request_from_disk(ix, Ok(external.clone())));
+        assert_eq!(
+            tabs.get(ix).unwrap().request().unwrap().url,
+            "https://example.com/unsaved"
+        );
+        assert_eq!(
+            tabs.get(ix).unwrap().external_change,
+            Some(ExternalChange::Modified)
+        );
+
+        // Explicit force reload replaces edits and clears conflict + dirty.
+        assert!(tabs.force_reload_request(ix, external.clone()));
+        assert_eq!(tabs.get(ix).unwrap().request(), Some(&external));
+        assert!(!tabs.get(ix).unwrap().dirty);
+        assert_eq!(tabs.get(ix).unwrap().external_change, None);
+
+        // External deletion sets Deleted without dropping the tab.
+        assert!(!tabs.sync_request_from_disk(ix, Err(true)));
+        assert_eq!(
+            tabs.get(ix).unwrap().external_change,
+            Some(ExternalChange::Deleted)
+        );
+    }
+
+    #[test]
+    fn collection_and_environment_tabs_sync_clean_and_guard_dirty() {
+        let mut tabs = TabsState::default();
+        let col_ix = tabs.open_collection(CollectionEditTab::new(
+            "api".to_string(),
+            postino_core::CollectionSettings::default(),
+        ));
+        let disk_col = postino_core::CollectionSettings {
+            headers: vec![postino_core::KeyValue::new("X-Team", "core")],
+            ..postino_core::CollectionSettings::default()
+        };
+        assert!(tabs.sync_collection_from_disk(col_ix, Ok(disk_col.clone())));
+        assert_eq!(
+            tabs.get(col_ix).unwrap().collection().unwrap().settings,
+            disk_col
+        );
+
+        // Dirty collection tab preserves edits and flags Modified.
+        tabs.get_mut(col_ix)
+            .unwrap()
+            .collection_mut()
+            .unwrap()
+            .settings
+            .pre_script = "console.log('unsaved');".to_string();
+        let disk_col2 = postino_core::CollectionSettings {
+            headers: vec![postino_core::KeyValue::new("X-Team", "mcp")],
+            ..postino_core::CollectionSettings::default()
+        };
+        assert!(!tabs.sync_collection_from_disk(col_ix, Ok(disk_col2)));
+        assert_eq!(
+            tabs.get(col_ix).unwrap().external_change,
+            Some(ExternalChange::Modified)
+        );
+        assert_eq!(
+            tabs.get(col_ix)
+                .unwrap()
+                .collection()
+                .unwrap()
+                .settings
+                .pre_script,
+            "console.log('unsaved');"
+        );
     }
 }

@@ -17,6 +17,7 @@ folder, or nowhere else. Coming from Postman? Postino imports your collections a
 - **Collection inheritance (`.collection.postino`):** Define shared headers, variables, auth, and `pre`/`post` scripts on folders for child requests.
 - **Persistent script environment scopes:** Save variables from scripts into `session`, `env` (`.env`), or `local` (`.local.env`).
 - **Tree-sitter JS autocompletion:** Built-in API and local symbol completion in the script editors.
+- **Built-in MCP server (`postino mcp` / `postino-mcp`):** Local STDIO [Model Context Protocol](docs/mcp.md) server for AI agents to manage environments, collections, and requests, execute requests, and sync live with the open GUI.
 
 [Website](https://postino.tanis.codes) · [Download](https://postino.tanis.codes/install.html) ·
 [Documentation](#documentation)
@@ -150,8 +151,8 @@ The user guide is at <https://postino.tanis.codes/docs/>. Good places to start:
 To report a bug or work on the code, see
 [Contributing](https://postino.tanis.codes/docs/contributing.html). The developer documents live
 in [`docs/`](docs): the [architecture](docs/architecture.md), the format and scripting
-implementation references ([`format.md`](docs/format.md), [`scripting.md`](docs/scripting.md))
-and [releasing](docs/releasing.md).
+implementation references ([`format.md`](docs/format.md), [`scripting.md`](docs/scripting.md)),
+the [MCP server guide](docs/mcp.md), and [releasing](docs/releasing.md).
 
 ## Built with
 

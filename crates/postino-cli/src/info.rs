@@ -76,6 +76,7 @@ Commands (run in the terminal, without the window):
   snippet <FILE>    Print a request as curl, fetch or Python code
   completions <SHELL>
                     Print the completion script of a shell
+  mcp               Run the local STDIO MCP server for AI agents
   get <URL>         Send a request, like curl; also post, put, patch,
                     delete, head and options
   http <METHOD> <URL>

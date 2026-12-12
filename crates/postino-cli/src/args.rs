@@ -11,7 +11,7 @@ use crate::units::{parse_duration, parse_size};
 
 /// The names that make Postino run in console mode when they are the first argument. A folder
 /// named like one of them opens in the app with `postino ./name`.
-pub const SUBCOMMANDS: [&str; 19] = [
+pub const SUBCOMMANDS: [&str; 20] = [
     "run",
     "check",
     "load",
@@ -22,6 +22,7 @@ pub const SUBCOMMANDS: [&str; 19] = [
     "import",
     "snippet",
     "completions",
+    "mcp",
     "get",
     "post",
     "put",
@@ -70,6 +71,8 @@ pub enum ConsoleCommand {
     Snippet(SnippetArgs),
     /// Print the shell completion script.
     Completions(CompletionsArgs),
+    /// Run the local STDIO Model Context Protocol (MCP) server.
+    Mcp,
     /// Send a GET request.
     Get(RequestArgs),
     /// Send a POST request.

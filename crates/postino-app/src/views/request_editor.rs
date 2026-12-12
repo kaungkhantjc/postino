@@ -381,6 +381,12 @@ pub(crate) struct RequestEditorEntities {
 }
 
 impl RequestEditorEntities {
+    /// Forces the next sync to rebuild all input entities from the active tab's [`Request`]
+    /// (for example after an external disk reload).
+    pub(crate) fn invalidate(&mut self) {
+        self.force_rebuild = true;
+    }
+
     /// Rebuilds every entity when `request`'s shape (see [`BuildKey`]) differs from what they
     /// were last built for, then, unconditionally, keeps the URL input's displayed text in sync
     /// with `request.url`, in case something other than typing in it changed the URL without
@@ -555,8 +561,7 @@ impl RequestEditorEntities {
             KeyValueTableEntities::build(tab_id, &request.headers, RowKind::Headers, window, cx);
         self.query =
             KeyValueTableEntities::build(tab_id, &request.query, RowKind::Query, window, cx);
-        self.path =
-            KeyValueTableEntities::build(tab_id, &request.path, RowKind::Path, window, cx);
+        self.path = KeyValueTableEntities::build(tab_id, &request.path, RowKind::Path, window, cx);
         self.built_path_keys = request.path.iter().map(|row| row.key.clone()).collect();
         self.form = match &request.body {
             Body::Form(rows) | Body::Multipart(rows) => {
@@ -1579,12 +1584,7 @@ impl AppView {
     }
 
     /// Renders the Params tab: Query Params, plus Path Variables below it when the URL defines any.
-    fn render_params_tab(
-        &self,
-        tab_id: &str,
-        request: &Request,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn render_params_tab(&self, tab_id: &str, request: &Request, cx: &Context<Self>) -> AnyElement {
         let query = v_flex()
             .gap_2()
             .child(SectionLabel::new(t!("request.params.query")))
@@ -1836,16 +1836,21 @@ impl AppView {
         if let Some((field, _)) = editor.auth.iter().find(|(_, input)| focused(input)) {
             return Some(CompletionField::Auth(*field));
         }
-        [RowKind::Query, RowKind::Path, RowKind::Headers, RowKind::Form]
-            .into_iter()
-            .find_map(|kind| {
-                let index = editor
-                    .table(kind)
-                    .rows
-                    .iter()
-                    .position(|row| focused(&row.value))?;
-                Some(CompletionField::Value(kind, index))
-            })
+        [
+            RowKind::Query,
+            RowKind::Path,
+            RowKind::Headers,
+            RowKind::Form,
+        ]
+        .into_iter()
+        .find_map(|kind| {
+            let index = editor
+                .table(kind)
+                .rows
+                .iter()
+                .position(|row| focused(&row.value))?;
+            Some(CompletionField::Value(kind, index))
+        })
     }
 
     /// Switches to the Params tab and focuses the value input of path variable `name`.
@@ -1873,10 +1878,15 @@ impl AppView {
         editor.url.as_ref().is_some_and(focused)
             || editor.method_input.as_ref().is_some_and(focused)
             || editor.auth.iter().any(|(_, input)| focused(input))
-            || [RowKind::Headers, RowKind::Query, RowKind::Path, RowKind::Form]
-                .into_iter()
-                .flat_map(|kind| editor.table(kind).rows.iter())
-                .any(|row| focused(&row.key) || focused(&row.value))
+            || [
+                RowKind::Headers,
+                RowKind::Query,
+                RowKind::Path,
+                RowKind::Form,
+            ]
+            .into_iter()
+            .flat_map(|kind| editor.table(kind).rows.iter())
+            .any(|row| focused(&row.key) || focused(&row.value))
     }
 
     /// `Ctrl+Z` (`Cmd+Z`): undoes the last edit of the active request tab (#109), or lets the

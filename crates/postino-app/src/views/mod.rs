@@ -41,5 +41,6 @@ pub mod update;
 pub mod variable_hover;
 pub mod welcome;
 pub mod whats_new;
+pub mod workspace_watch;
 
 pub use root::AppView;

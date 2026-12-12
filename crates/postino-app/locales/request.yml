@@ -265,3 +265,34 @@ _version: 2
   es: "de la colección"
   gl: "da colección"
   it: "dalla raccolta"
+
+"request.external.modified":
+  en: "This file changed on disk."
+  es: "Este archivo cambió en disco."
+  gl: "Este ficheiro cambiou no disco."
+  it: "Questo file è stato modificato su disco."
+"request.external.deleted":
+  en: "This file was deleted on disk."
+  es: "Este archivo se eliminó del disco."
+  gl: "Este ficheiro eliminouse do disco."
+  it: "Questo file è stato eliminato dal disco."
+"request.external.reload":
+  en: "Reload from disk"
+  es: "Recargar desde disco"
+  gl: "Recargar desde o disco"
+  it: "Ricarica da disco"
+"request.external.keep_mine":
+  en: "Keep mine"
+  es: "Conservar mis cambios"
+  gl: "Conservar os meus cambios"
+  it: "Mantieni le mie modifiche"
+"request.external.keep_open":
+  en: "Keep open"
+  es: "Mantener abierta"
+  gl: "Manter aberta"
+  it: "Mantieni aperta"
+"request.external.close_tab":
+  en: "Close tab"
+  es: "Cerrar pestaña"
+  gl: "Pechar lapela"
+  it: "Chiudi scheda"

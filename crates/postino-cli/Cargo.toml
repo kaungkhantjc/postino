@@ -17,6 +17,7 @@ postino-runner = { path = "../postino-runner" }
 postino-script = { path = "../postino-script" }
 postino-workspace = { path = "../postino-workspace" }
 postino-load = { path = "../postino-load" }
+postino-mcp = { path = "../postino-mcp" }
 clap = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

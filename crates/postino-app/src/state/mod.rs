@@ -63,7 +63,7 @@ pub mod whats_new;
 pub mod window;
 pub mod workspace_log;
 
-pub use tabs::{CloseScope, TabKind, TabsState};
+pub use tabs::{CloseScope, ExternalChange, TabKind, TabsState};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

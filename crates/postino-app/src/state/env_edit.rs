@@ -390,6 +390,19 @@ impl EnvEditTab {
         changes
     }
 
+    /// Whether the tab's saved baseline matches `layers` read from disk.
+    pub fn matches_disk(&self, layers: &EnvLayers) -> bool {
+        let disk = EnvEditTab::load(&self.name, layers);
+        self.base_exists == disk.base_exists
+            && self.local_exists == disk.local_exists
+            && self.original.len() == disk.original.len()
+            && self
+                .original
+                .iter()
+                .zip(&disk.original)
+                .all(|(a, b)| a.name == b.name && a.value == b.value && a.layer == b.layer)
+    }
+
     /// Marks the current rows as what is on disk, after a successful save.
     pub fn mark_saved(&mut self) {
         let first_new_id = self.first_new_id;

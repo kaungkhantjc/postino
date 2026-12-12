@@ -157,6 +157,7 @@ fn run_console(args: &[OsString], hooks: &dyn AppHooks) -> u8 {
         ConsoleCommand::Import(command) => import::command(&command, hooks),
         ConsoleCommand::Snippet(args) => browse::snippet_command(&args),
         ConsoleCommand::Completions(args) => browse::completions_command(&args),
+        ConsoleCommand::Mcp => run_mcp(),
         ConsoleCommand::Get(args) => request::command(Method::Get, &args),
         ConsoleCommand::Post(args) => request::command(Method::Post, &args),
         ConsoleCommand::Put(args) => request::command(Method::Put, &args),
@@ -167,6 +168,18 @@ fn run_console(args: &[OsString], hooks: &dyn AppHooks) -> u8 {
         ConsoleCommand::Http(http) => {
             let method = http.method.parse().unwrap_or(Method::Get);
             request::command(method, &http.request)
+        }
+    }
+}
+
+/// Runs the local STDIO MCP server, writing errors strictly to stderr so stdout stays reserved
+/// for JSON-RPC frames.
+fn run_mcp() -> u8 {
+    match postino_mcp::run_stdio() {
+        Ok(()) => exit::SUCCESS,
+        Err(error) => {
+            eprintln!("postino mcp: {error}");
+            exit::FAILED
         }
     }
 }
@@ -247,6 +260,12 @@ mod tests {
             Command::parse(&os(&["get", "https://x"])),
             Some(Command::Console(_))
         ));
+        assert_eq!(
+            Command::parse(&os(&["mcp"])),
+            Some(Command::Console(os(&["mcp"])))
+        );
+        let parsed = Cli::try_parse_from(["postino", "mcp"]).expect("parse postino mcp");
+        assert!(matches!(parsed.command, ConsoleCommand::Mcp));
     }
 
     #[test]

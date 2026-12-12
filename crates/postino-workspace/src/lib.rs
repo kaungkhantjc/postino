@@ -25,7 +25,7 @@ mod workspace;
 pub use create::{
     EXAMPLE_ENVIRONMENT, EXAMPLE_REQUEST_ID, GITIGNORE, NewWorkspaceContent, create_workspace,
 };
-pub use env_edit::{EnvChange, EnvLayer, EnvLayers};
+pub use env_edit::{EnvChange, EnvLayer, EnvLayers, validate_environment_name};
 pub use error::WorkspaceError;
 pub use git::git_branch;
 pub use openapi::{ImportOrigin, OpenApiCollection, UpdateReport, openapi_collections_in};

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use postino_core::{Auth, CollectionSettings, Environment, KeyValue, Request};
 
+use crate::env_edit::validate_environment_name;
 use crate::error::WorkspaceError;
 use crate::ids::{id_to_path, path_to_id, validate_relative_path};
 use crate::sanitize::sanitize_file_name;
@@ -413,7 +414,7 @@ impl Workspace {
     /// `environments/<name>.env`: a variable present in both keeps its position from the base file
     /// but takes its value from the local file. At least one of the two files must exist.
     pub fn load_environment(&self, name: &str) -> Result<Environment, WorkspaceError> {
-        validate_relative_path(name)
+        validate_environment_name(name)
             .map_err(|_| WorkspaceError::EnvironmentNotFound(name.to_string()))?;
         let dir = self.root.join(ENVIRONMENTS_FOLDER);
         let base_path = dir.join(format!("{name}.env"));
@@ -455,7 +456,7 @@ impl Workspace {
     /// folder if it is missing. Fails with [`WorkspaceError::AlreadyExists`] if the file already
     /// exists.
     pub fn create_environment(&self, name: &str) -> Result<(), WorkspaceError> {
-        validate_relative_path(name)?;
+        validate_environment_name(name)?;
         let dir = self.root.join(ENVIRONMENTS_FOLDER);
         fs::create_dir_all(&dir).map_err(|source| WorkspaceError::Io {
             path: dir.clone(),

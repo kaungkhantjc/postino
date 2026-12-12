@@ -155,6 +155,13 @@ impl EditHistory {
         self.cursor + 1 < self.entries.len()
     }
 
+    /// The saved baseline [`Request`] as last loaded from or saved to disk, if still in history.
+    pub fn saved_request(&self) -> Option<&Request> {
+        self.saved
+            .and_then(|index| self.entries.get(index))
+            .map(|(snapshot, _)| &snapshot.request)
+    }
+
     /// Steps back and returns the snapshot to restore, or `None` at the oldest step.
     pub fn undo(&mut self) -> Option<&Snapshot> {
         if self.cursor == 0 {

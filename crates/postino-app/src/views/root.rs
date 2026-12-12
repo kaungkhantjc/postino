@@ -45,7 +45,7 @@ use crate::theme::metrics::{
     ICON_BUTTON_LG, RADIUS_SM, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
 };
 use crate::views::components::{
-    DocumentTab, DocumentTabs, InlineMessage, InlineMessageKind, MethodBadge,
+    DocumentTab, DocumentTabs, GhostButton, InlineMessage, InlineMessageKind, MethodBadge,
 };
 use crate::views::request_editor::RequestEditorEntities;
 use crate::views::response_view::ResponseEditorEntities;
@@ -239,6 +239,8 @@ pub struct AppView {
     pub(crate) git: state::git::GitState,
     /// The git commands running in the background (`views/git`).
     pub(crate) git_tasks: crate::views::git::GitTasks,
+    /// Recursive workspace watcher for external file changes (`views/workspace_watch`).
+    pub(crate) workspace_watcher: Option<crate::views::workspace_watch::WorkspaceWatcher>,
     /// The choice of the "Check out with changes" dialog (design 6f).
     pub(crate) checkout_choice: crate::views::git::CheckoutChoice,
     /// The status bar's branch menu (`views/git/branch_menu.rs`).
@@ -460,6 +462,7 @@ impl AppView {
             git_branch: None,
             git: Default::default(),
             git_tasks: Default::default(),
+            workspace_watcher: None,
             checkout_choice: Default::default(),
             branch_menu,
             branch_menu_context,
@@ -737,6 +740,7 @@ impl AppView {
                 self.refresh_environments();
                 self.refresh_git_branch();
                 self.discover_git_repo(cx);
+                self.watch_workspace(cx);
             }
             Err(error) => {
                 log_workspace_error(&format!("open workspace {}", root.display()), &error);
@@ -808,17 +812,243 @@ impl AppView {
         }
     }
 
-    /// Reads the workspace from disk again and shows it: the collections tree and the
-    /// environments, with the active one's variables. For changes Postino did not make itself
-    /// (a pull, a checkout, a git discard). `after` names the cause in the log.
+    /// Reads the workspace from disk again and shows it: the collections tree, collection
+    /// settings cache, environments, OAuth profiles, and open tabs. For changes Postino did not
+    /// make itself (a pull, a checkout, a git discard, or an external MCP edit). `after` names
+    /// the cause in the log.
     pub(crate) fn reload_workspace_from_disk(&mut self, after: &str, cx: &mut Context<Self>) {
         if let Some(workspace) = self.state.workspace.as_mut()
             && let Err(error) = workspace.rescan()
         {
             log_workspace_error(&format!("rescanning the workspace after {after}"), &error);
         }
+        self.state.reload_collections();
+        self.state.reload_oauth_profiles();
         self.refresh_tree(cx);
         self.refresh_environments();
+        self.sync_open_tabs_from_disk();
+    }
+
+    /// Applies a debounced [`crate::views::workspace_watch::WatchBatch`] of external filesystem
+    /// events, refreshing only the affected workspace caches, views, and open tabs.
+    pub(crate) fn apply_workspace_watch_batch(
+        &mut self,
+        batch: crate::views::workspace_watch::WatchBatch,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.workspace.is_none() || batch.is_empty() {
+            return;
+        }
+        log::debug!("workspace watcher applying external changes: {batch:?}");
+        if batch.tree {
+            if let Some(workspace) = self.state.workspace.as_mut()
+                && let Err(error) = workspace.rescan()
+            {
+                log_workspace_error("rescanning the workspace after an external change", &error);
+            }
+            self.refresh_tree(cx);
+        }
+        if batch.collections || batch.tree {
+            self.state.reload_collections();
+        }
+        if batch.project {
+            self.state.reload_oauth_profiles();
+        }
+        if batch.environments || batch.project {
+            self.refresh_environments();
+        }
+        self.sync_open_tabs_from_disk();
+        cx.notify();
+    }
+
+    /// Reconciles every open request, collection, and environment tab with disk. Clean tabs
+    /// reload automatically and invalidate their editor entities; dirty tabs preserve unsaved
+    /// edits and record an [`state::ExternalChange`] conflict banner.
+    pub(crate) fn sync_open_tabs_from_disk(&mut self) {
+        let Some(workspace) = self.state.workspace.as_ref() else {
+            return;
+        };
+        let active_index = self.state.tabs.active_index();
+        let tab_count = self.state.tabs.open_tabs().len();
+        let mut request_active_reloaded = false;
+        let mut collection_active_reloaded = false;
+        let mut reloaded_env_tab_ids = Vec::new();
+
+        for index in 0..tab_count {
+            let Some(tab) = self.state.tabs.get(index) else {
+                continue;
+            };
+            let tab_id = tab.id.clone();
+            match &tab.kind {
+                state::TabKind::Request(_) => {
+                    let disk = match workspace.load_request(&tab_id) {
+                        Ok(req) => Ok(req),
+                        Err(WorkspaceError::NotFound(_)) => Err(true),
+                        Err(_) => Err(false),
+                    };
+                    if self.state.tabs.sync_request_from_disk(index, disk)
+                        && active_index == Some(index)
+                    {
+                        request_active_reloaded = true;
+                    }
+                }
+                state::TabKind::Collection(edit) => {
+                    let folder_id = edit.folder_id.clone();
+                    let disk = match workspace.load_collection(&folder_id) {
+                        Ok(settings) => Ok(settings),
+                        Err(WorkspaceError::NotFound(_)) => Err(true),
+                        Err(_) => Err(false),
+                    };
+                    if self.state.tabs.sync_collection_from_disk(index, disk)
+                        && active_index == Some(index)
+                    {
+                        collection_active_reloaded = true;
+                    }
+                }
+                state::TabKind::Environment(edit) => {
+                    let env_name = edit.name.clone();
+                    let disk = match workspace.load_environment_layers(&env_name) {
+                        Ok(layers) => Ok(layers),
+                        Err(WorkspaceError::EnvironmentNotFound(_)) => Err(true),
+                        Err(_) => Err(false),
+                    };
+                    if self.state.tabs.sync_environment_from_disk(index, disk) {
+                        reloaded_env_tab_ids.push(tab_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if request_active_reloaded {
+            self.request_editor.invalidate();
+        }
+        if collection_active_reloaded {
+            self.collection_editor.invalidate();
+        }
+        for tab_id in reloaded_env_tab_ids {
+            self.env_editors.remove(&tab_id);
+        }
+    }
+
+    /// Force-reloads the active tab from disk (invoked by the external-change conflict banner's
+    /// "Reload from disk" button), discarding unsaved edits and rebuilding editor entities.
+    pub(crate) fn reload_active_tab_from_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.state.tabs.active_index() else {
+            return;
+        };
+        let Some(workspace) = self.state.workspace.as_ref() else {
+            return;
+        };
+        let Some(tab) = self.state.tabs.get(index) else {
+            return;
+        };
+        let tab_id = tab.id.clone();
+        match &tab.kind {
+            state::TabKind::Request(_) => match workspace.load_request(&tab_id) {
+                Ok(request) => {
+                    self.state.tabs.force_reload_request(index, request);
+                    self.request_editor.invalidate();
+                }
+                Err(error) => {
+                    log_workspace_error(&format!("reloading {tab_id} from disk"), &error);
+                    self.workspace_error = Some(error.to_string());
+                }
+            },
+            state::TabKind::Collection(edit) => {
+                let folder_id = edit.folder_id.clone();
+                match workspace.load_collection(&folder_id) {
+                    Ok(settings) => {
+                        self.state.tabs.force_reload_collection(index, settings);
+                        self.collection_editor.invalidate();
+                    }
+                    Err(error) => {
+                        log_workspace_error(&format!("reloading collection {folder_id}"), &error);
+                        self.workspace_error = Some(error.to_string());
+                    }
+                }
+            }
+            state::TabKind::Environment(edit) => {
+                let env_name = edit.name.clone();
+                match workspace.load_environment_layers(&env_name) {
+                    Ok(layers) => {
+                        self.state.tabs.force_reload_environment(index, &layers);
+                        self.env_editors.remove(&tab_id);
+                    }
+                    Err(error) => {
+                        log_workspace_error(&format!("reloading environment {env_name}"), &error);
+                        self.workspace_error = Some(error.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Renders a nonblocking conflict banner below the tab bar when the active tab's file was
+    /// modified or deleted externally.
+    fn render_external_change_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let index = self.state.tabs.active_index()?;
+        let change = self.state.tabs.get(index)?.external_change?;
+        let palette = cx.palette();
+
+        let (message, actions): (String, AnyElement) = match change {
+            state::ExternalChange::Modified => (
+                t!("request.external.modified").into_owned(),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        GhostButton::new("external-reload", t!("request.external.reload"))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.reload_active_tab_from_disk(cx);
+                            })),
+                    )
+                    .child(
+                        GhostButton::new("external-keep-mine", t!("request.external.keep_mine"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.state.tabs.dismiss_external_change(index);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            state::ExternalChange::Deleted => (
+                t!("request.external.deleted").into_owned(),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        GhostButton::new("external-keep-open", t!("request.external.keep_open"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.state.tabs.dismiss_external_change(index);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        GhostButton::new("external-close-tab", t!("request.external.close_tab"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.close_tab(index, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+        };
+
+        Some(
+            h_flex()
+                .w_full()
+                .px_3()
+                .py_1p5()
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .bg(palette.surface)
+                .border_b_1()
+                .border_color(palette.border)
+                .child(div().text_xs().text_color(palette.warning).child(message))
+                .child(actions)
+                .into_any_element(),
+        )
     }
 
     /// The sidebar's refresh button and the palette's "Refresh collections" (#219): shows the
@@ -1876,9 +2106,12 @@ impl AppView {
                 .into_any_element()
         };
 
+        let conflict_banner = self.render_external_change_banner(cx);
+
         v_flex()
             .size_full()
             .child(tabs_bar)
+            .when_some(conflict_banner, |col, banner| col.child(banner))
             // `flex_1().min_h_0()` here, not just on `content` itself: a plain flex child does
             // not grow to fill remaining space or shrink below its content's natural height on
             // its own (the same reasoning `render_body`'s own `div().flex_1().min_h_0()` already

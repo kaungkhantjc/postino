@@ -15,7 +15,21 @@ use crate::error::WorkspaceError;
 use crate::ids::validate_relative_path;
 use crate::project::ProjectWrite;
 use crate::sanitize::sanitize_file_name;
-use crate::workspace::{Workspace, atomic_write};
+use crate::workspace::{Workspace, atomic_write, strip_local_suffix};
+
+/// Validates that `name` is a safe, single-segment environment name that does not conflict with
+/// the `.local.env` secret layer suffix or OS-reserved/invalid file names.
+///
+/// Rejects empty names, multi-segment paths (`a/b`), traversal (`..`), leading/trailing dots,
+/// forbidden characters, Windows reserved device names (`CON`, `NUL`, ...), and names ending in
+/// `.local` (case-insensitive).
+pub fn validate_environment_name(name: &str) -> Result<(), WorkspaceError> {
+    validate_relative_path(name)?;
+    if strip_local_suffix(name).is_some() || sanitize_file_name(name) != name {
+        return Err(WorkspaceError::InvalidId(name.to_string()));
+    }
+    Ok(())
+}
 
 /// Which file of an environment a variable is stored in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +108,7 @@ impl Workspace {
     /// Loads both files of the environment `name` apart. Fails with
     /// [`WorkspaceError::EnvironmentNotFound`] when neither exists.
     pub fn load_environment_layers(&self, name: &str) -> Result<EnvLayers, WorkspaceError> {
-        validate_relative_path(name)
+        validate_environment_name(name)
             .map_err(|_| WorkspaceError::EnvironmentNotFound(name.to_string()))?;
         let read = |layer| -> Result<Option<Vec<KeyValue>>, WorkspaceError> {
             let path = self.env_path(name, layer);
@@ -132,7 +146,7 @@ impl Workspace {
         name: &str,
         changes: &[EnvChange],
     ) -> Result<(), WorkspaceError> {
-        validate_relative_path(name)?;
+        validate_environment_name(name)?;
         let mut pending = Vec::new();
         for layer in [EnvLayer::Base, EnvLayer::Local] {
             let layer_changes: Vec<&EnvChange> = changes
@@ -185,7 +199,7 @@ impl Workspace {
         name: &str,
         changes: &[EnvChange],
     ) -> Result<(), WorkspaceError> {
-        validate_relative_path(name)?;
+        validate_environment_name(name)?;
         for change in changes {
             match change {
                 EnvChange::Set { key, value, .. } => validate_env_entry(key, Some(value))?,
@@ -258,10 +272,8 @@ impl Workspace {
     /// [`WorkspaceError::AlreadyExists`] if `new` already has either file, and with
     /// [`WorkspaceError::InvalidId`] if `new` is not a plain file name.
     pub fn rename_environment(&self, old: &str, new: &str) -> Result<(), WorkspaceError> {
-        validate_relative_path(old)?;
-        if crate::workspace::strip_local_suffix(new).is_some() || sanitize_file_name(new) != new {
-            return Err(WorkspaceError::InvalidId(new.to_string()));
-        }
+        validate_environment_name(old)?;
+        validate_environment_name(new)?;
         let moves: Vec<(PathBuf, PathBuf)> = [EnvLayer::Base, EnvLayer::Local]
             .into_iter()
             .map(|layer| (self.env_path(old, layer), self.env_path(new, layer)))
@@ -291,7 +303,7 @@ impl Workspace {
         name: &str,
         suffix: &str,
     ) -> Result<String, WorkspaceError> {
-        validate_relative_path(name)?;
+        validate_environment_name(name)?;
         let sources: Vec<EnvLayer> = [EnvLayer::Base, EnvLayer::Local]
             .into_iter()
             .filter(|layer| self.env_path(name, *layer).is_file())
@@ -329,7 +341,7 @@ impl Workspace {
     /// Deletes both files of the environment `name`. Fails with
     /// [`WorkspaceError::EnvironmentNotFound`] when neither exists.
     pub fn delete_environment(&self, name: &str) -> Result<(), WorkspaceError> {
-        validate_relative_path(name)?;
+        validate_environment_name(name)?;
         let mut deleted = false;
         for layer in [EnvLayer::Base, EnvLayer::Local] {
             let path = self.env_path(name, layer);
@@ -524,5 +536,85 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, WorkspaceError::InvalidEnvEntry(_)));
         assert!(!workspace.environment_path("dev", EnvLayer::Local).exists());
+    }
+
+    #[test]
+    fn validate_environment_name_accepts_valid_names_and_rejects_unsafe_ones() {
+        for valid in ["local", "dev", "staging-1", "prod copy", "qa_v2.0"] {
+            assert!(
+                validate_environment_name(valid).is_ok(),
+                "expected {valid:?} to be valid"
+            );
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "dev.",
+            "dev ",
+            "dev.local",
+            "dev.LOCAL",
+            "CON",
+            "nul",
+            "COM1",
+            "bad:name",
+        ] {
+            assert!(
+                matches!(
+                    validate_environment_name(invalid),
+                    Err(WorkspaceError::InvalidId(_))
+                ),
+                "expected InvalidId for {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_crud_rejects_invalid_names_consistently() {
+        let (_dir, workspace) = temp_workspace();
+        workspace.create_environment("dev").unwrap();
+
+        for bad in ["a/b", "../x", "dev.local", "CON"] {
+            assert!(matches!(
+                workspace.create_environment(bad),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.save_environment(bad, &[]),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.apply_env_updates(bad, &[]),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.rename_environment("dev", bad),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.rename_environment(bad, "qa"),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.duplicate_environment(bad, "copy"),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.delete_environment(bad),
+                Err(WorkspaceError::InvalidId(_))
+            ));
+            assert!(matches!(
+                workspace.load_environment(bad),
+                Err(WorkspaceError::EnvironmentNotFound(_))
+            ));
+            assert!(matches!(
+                workspace.load_environment_layers(bad),
+                Err(WorkspaceError::EnvironmentNotFound(_))
+            ));
+        }
     }
 }

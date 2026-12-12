@@ -485,10 +485,7 @@ mod tests {
             path: vec![KeyValue::new("type", "movie")],
             ..Request::default()
         };
-        set_url_and_sync_path(
-            &mut request,
-            "{{base_url}}/titles/:type/:id".to_string(),
-        );
+        set_url_and_sync_path(&mut request, "{{base_url}}/titles/:type/:id".to_string());
         assert_eq!(
             request.path,
             vec![KeyValue::new("type", "movie"), KeyValue::new("id", "")]
